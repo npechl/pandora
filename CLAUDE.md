@@ -14,8 +14,8 @@ leakage, record provenance, and export.
 It is a toolkit, not a pipeline. The set of components and how they fit
 together are still evolving. Do not assume a fixed stage order. Do not
 add orchestrators, runners, registries, or framework base classes unless
-asked. `examples/` shows some ways to combine the pieces; none of them
-is the canonical flow.
+asked. Full dataset builds and benchmarks live in a separate repository,
+`tank`; none of them is the canonical flow.
 
 ## Architecture decisions
 
