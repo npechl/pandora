@@ -1,6 +1,6 @@
 # PPI interface dataset
 
-A narrated walkthrough of `examples/ppi_dataset_pipeline.py` — a protein-protein interaction (PPI) dataset built entirely from stages Pandora already provides, no new logic, just chaining existing ones together. It approximates [ATOM3D's PIP task](https://www.atom3d.ai/pip.html) rather than reproducing it exactly: the unit of data here is a chain-chain `InterfaceRecord` (a pair of interacting chains, plus the residues on each side that contact the other), not ATOM3D's residue-pair binary-classification framing.
+A narrated walkthrough of the script below: a protein-protein interaction (PPI) dataset built entirely from stages Pandora already provides, no new logic, just chaining existing ones together. It approximates [ATOM3D's PIP task](https://www.atom3d.ai/pip.html) rather than reproducing it exactly: the unit of data here is a chain-chain `InterfaceRecord` (a pair of interacting chains, plus the residues on each side that contact the other), not ATOM3D's residue-pair binary-classification framing.
 
 ## Prerequisites
 

@@ -267,10 +267,6 @@ author_policy = canonicalisationPolicy(
 )
 ```
 
-(This is the same set of policies used in `examples/overview.py`, minus
-the no-op `keep_waters=False` under the preserve policy — see the
-warning above.)
-
 ## Curation
 
 `curate_structure(structure, metadata, policy)` applies a `DatasetCurationPolicy`. Entry rules exclude the whole entry; chain rules remove failing chains and keep the rest. An entry left with no polymer chain, or with no atoms after the content rules, is excluded as `NO_CHAINS_LEFT`.

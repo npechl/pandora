@@ -1,6 +1,6 @@
 # Benchmark quality filters
 
-The quality filters of two published PPI benchmarks, each written as one curation policy in YAML. Both are built only from the rules on the [Datasets](../usage/datasets.md#curate-one-structure) page; nothing here is benchmark-specific code. The benchmark descriptions are in `examples/ppi/benchmarks/` in the repository, and neither benchmark is a preferred target: the same rules express the others too.
+The quality filters of two published PPI benchmarks, each written as one curation policy in YAML. Both are built only from the rules on the [Datasets](../usage/datasets.md#curate-one-structure) page; nothing here is benchmark-specific code. The benchmark descriptions are in `ppi/benchmarks/` in the separate `tank` repository, and neither benchmark is a preferred target: the same rules express the others too.
 
 The test suite runs both the library and the CLI version below and checks they still print what is shown.
 

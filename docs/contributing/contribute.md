@@ -42,7 +42,7 @@ once you have chosen a task.
 | Fix an existing bug | [Fix a bug](#fix-a-bug) |
 | Add a function to `pandora/ingestion`, `parsing`, `canonicalisation`, `metadata`, `datasets`, `similarity`, `provenance`, or `export` | [Add a function to an existing component](#add-a-function-to-an-existing-component) |
 | Add a new `annotate_*()` function | [Add a new annotation](#add-a-new-annotation) |
-| Write a runnable script or a narrated write-up | [Write an example or recipe](#write-an-example-or-recipe) |
+| Write a runnable script or a narrated write-up | [Write a recipe](#write-a-recipe) |
 | Add a bundled fixture dataset | [Build a new dataset](#build-a-new-dataset) |
 | Fix or extend the docs site | [Update the docs](#update-the-docs) |
 
@@ -108,26 +108,18 @@ There's no formal plugin-registration system yet. If you want a plugin protocol 
 annotations be registered/discovered instead of hand-imported, that's
 an open, unclaimed piece of the design.
 
-## Write an example or recipe
-
-Examples in `examples/` are self-contained scripts that run against
-the local fixtures in `datasets/dev/mmcif/` — no network or external
-binaries required. Follow the existing scripts' shape (see
-`examples/README.md`), then run it to confirm it works:
-
-```sh
-uv run python examples/your_script.py
-```
+## Write a recipe
 
 A [recipe](../recipes/ppi-01.md) is a narrated, task-oriented write-up
-("how do I build a PPI dataset") built on top of an example script —
-[PPI interface dataset](../recipes/ppi-01.md) is the only one so far,
+("how do I build a PPI dataset") with its full script inline, runnable
+against the local fixtures in `datasets/dev/mmcif/`. Full dataset
+builds and benchmarks belong in the separate `tank` repository, not here.
+[PPI interface dataset](../recipes/ppi-01.md) is the main one so far,
 and a second one covering a different task (e.g. clustering by
 structural rather than sequence similarity, or a single-organism
 dataset) is a welcome contribution. To add one:
 
-1. Write the runnable script under `examples/` first, if one doesn't
-   already exist for the workflow.
+1. Write the script and run it against `datasets/dev/mmcif/`.
 2. Add a narrated page under `docs/recipes/` that walks through it
    step by step — see `ppi-01.md`'s source for the shape (prerequisites,
    a collapsible full script, expected output, then a per-step

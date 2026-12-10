@@ -768,7 +768,7 @@ policy_version: 1.0.0
 description: >
   Remaps chain IDs and renumbers residues sequentially; selects altlocs by
   best occupancy (lowest B-factor tiebreak); merges equivalent entities;
-  drops waters and ions. Mirrors the policy built in examples/overview.py.
+  drops waters and ions.
 
 identifier_rules:
   chain_id:

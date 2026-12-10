@@ -167,8 +167,8 @@ print([(c.chain_id, c.residue_count) for c in chains])
 # [('A', 153)]
 ```
 
-More complete, runnable scripts are in [`examples/`](examples/), including
-multi-structure datasets with clustering and leakage-safe splits.
+Full dataset builds and benchmarks that use Pandora live in a separate
+repository, `tank`.
 
 ## Command line
 

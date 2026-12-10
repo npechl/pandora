@@ -220,9 +220,8 @@ __marimo__/
 # Regenerable dev dataset (see scripts/build_dev_dataset.py)
 # datasets/dev/mmcif/
 
-# Examples
-examples/
-
 datasets/large/
 
 .vscode/
+
+docs/api-surface.md
