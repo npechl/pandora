@@ -225,3 +225,7 @@ datasets/large/
 .vscode/
 
 docs/api-surface.md
+
+graphify-out/
+
+.DS_Store
