@@ -4,7 +4,7 @@ from pathlib import Path
 
 import gemmi
 
-from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+from pandora._gemmi import remove_residues
 from pandora.schemas.structure import Structure
 
 _ATOM_SITE_FIELDS = [
@@ -78,7 +78,10 @@ def structure_to_mmcif(structure: Structure, path: str | Path) -> Path:
 
     This is a lossy round-trip: loop ordering, comments, and any field
     mmCIF supports but Pandora's schema doesn't carry (e.g. anisotropic
-    B-factors) won't survive.
+    B-factors) won't survive. `_atom_site` is written by gemmi: atoms are
+    numbered 1..n in file order, element symbols are upper case, and
+    numbers are rounded as gemmi writes them (coordinates to 3 decimals,
+    B-factors and occupancies to about 6 significant digits).
 
     Args:
         structure: The structure to write out.
@@ -93,7 +96,8 @@ def structure_to_mmcif(structure: Structure, path: str | Path) -> Path:
             parse back (`NO_MODEL`).
     """
 
-    if not structure.atoms:
+    st = structure.gemmi_structure
+    if len(st) == 0 or st[0].count_atom_sites() == 0:
         raise ValueError(f"Structure {structure.entry_id!r} has no atoms to write")
 
     doc = gemmi.cif.Document()
@@ -146,12 +150,11 @@ def export_chain_mmcif(structure: Structure, chain_id: str, path: str | Path) ->
         The resolved `Path` the mmCIF file was written to.
     """
 
+    st = structure.gemmi_structure.clone()
+    remove_residues(st, lambda _chain, residue: residue.subchain != chain_id)
     chain_only = structure.model_copy(
         update={
-            "gemmi_structure": gemmi_from_atoms(
-                [atom for atom in structure.atoms if atom.label_asym_id == chain_id],
-                structure.entry_id,
-            ),
+            "gemmi_structure": st,
             "connections": [
                 conn
                 for conn in structure.connections
@@ -226,14 +229,15 @@ def _write_struct_asym(block: gemmi.cif.Block, structure: Structure) -> None:
 
 
 def _write_atom_site(block: gemmi.cif.Block, structure: Structure) -> None:
-    """Write the `_atom_site` category from structure.atoms."""
+    """Write the `_atom_site` category from structure.gemmi_structure, with
+    gemmi's writer (every `_ATOM_SITE_FIELDS` column, plus
+    `pdbx_formal_charge`)."""
 
-    if structure.atoms:
-        _set_category(
-            block,
-            "_atom_site",
-            _columns_from_fields(structure.atoms, _ATOM_SITE_FIELDS),
-        )
+    groups = gemmi.MmcifOutputGroups(False)
+    groups.atoms = True
+    groups.group_pdb = True
+    groups.auth_all = True
+    structure.gemmi_structure.update_mmcif_block(block, groups)
 
 
 def _write_struct_conn(block: gemmi.cif.Block, structure: Structure) -> None:

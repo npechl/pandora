@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import gemmi
 import pytest
 
 from pandora.canonicalisation import canonicalise_structure
@@ -27,6 +28,7 @@ from pandora.schemas.canonicalisation import (
 )
 from pandora.schemas.dataset import ChainRecord, DatasetChainRecord
 from pandora.schemas.provenance import CanonicalisationEntryRecord
+from pandora.schemas.structure import Structure
 
 MMCIF_DIR = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif"
 MMCIF_PATH = MMCIF_DIR / "ay" / "1ayi.cif"
@@ -284,3 +286,68 @@ def test_structure_to_mmcif_writes_single_row_categories_as_pairs(tmp_path):
     assert "_entry.id 1AYI\n" in text
     assert "loop_\n_entry.id" not in text
     assert "loop_\n_atom_site.group_PDB" in text
+
+
+_NULLS = {".", "?"}
+
+
+def _cell(value: object) -> object:
+    """A written or record value, compared loosely: nulls as None, numbers
+    as floats."""
+
+    text = "?" if value is None else str(value)
+    if text in _NULLS:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return text.strip("'\"")
+
+
+@pytest.mark.parametrize("entry", ["104m", "1a2c", "10mv"])
+def test_atom_site_written_from_gemmi_matches_records(tmp_path, entry):
+    from pandora.export.mmcif import _ATOM_SITE_FIELDS
+
+    structure, _, _ = mmcif_to_structure(
+        str(
+            Path(__file__).parent.parent
+            / "datasets"
+            / "dev"
+            / "mmcif"
+            / entry[1:3]
+            / f"{entry}.cif"
+        )
+    )
+    path = structure_to_mmcif(structure, tmp_path / "out.cif")
+    table = gemmi.cif.read(str(path)).sole_block().find_mmcif_category("_atom_site.")
+    tags = [t.removeprefix("_atom_site.") for t in table.tags]
+    assert set(_ATOM_SITE_FIELDS) <= set(tags)
+    atoms = structure.atoms
+    assert len(table) == len(atoms)
+    # gemmi numbers atoms 1..n (unique, unlike copied assembly chains'
+    # source ids) and writes element symbols in upper case, as the PDB does.
+    assert [int(row[tags.index("id")]) for row in table] == list(range(1, len(atoms) + 1))
+    for row, atom in zip(table, atoms):
+        for field in _ATOM_SITE_FIELDS:
+            if field == "id":
+                continue
+            written, expected = _cell(row[tags.index(field)]), _cell(getattr(atom, field))
+            if field == "type_symbol":
+                written, expected = written.upper(), expected.upper()
+            if isinstance(expected, float) and isinstance(written, float):
+                assert written == pytest.approx(expected, abs=1e-3), (field, atom.id)
+            else:
+                assert written == expected, (field, atom.id)
+
+
+def test_structure_to_mmcif_does_not_read_atoms_view(tmp_path, monkeypatch):
+    structure, _, _ = mmcif_to_structure(
+        str(Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "04" / "104m.cif")
+    )
+
+    def _no_view(self):
+        raise AssertionError("Structure.atoms read while writing")
+
+    monkeypatch.setattr(Structure, "atoms", property(_no_view))
+    structure_to_mmcif(structure, tmp_path / "out.cif")
+    export_chain_mmcif(structure, "A", tmp_path / "chain.cif")

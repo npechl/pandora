@@ -71,7 +71,7 @@ def summarise_mmcif(path: Path) -> dict[str, Any]:
     for entry in chains.values():
         n = entry.pop("_n") or 1
         entry["centroid"] = [round(v / n, 3) for v in entry.pop("_xyz")]
-        entry["b_sum"] = round(entry.pop("_b"), 2)
+        entry["b_mean"] = round(entry.pop("_b") / n, 3)
     conn = block.find_mmcif_category("_struct_conn.")
     return {
         "n_atoms": n_atoms,
