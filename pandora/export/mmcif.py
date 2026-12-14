@@ -4,6 +4,7 @@ from pathlib import Path
 
 import gemmi
 
+from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.structure import Structure
 
 _ATOM_SITE_FIELDS = [
@@ -147,7 +148,10 @@ def export_chain_mmcif(structure: Structure, chain_id: str, path: str | Path) ->
 
     chain_only = structure.model_copy(
         update={
-            "atoms": [atom for atom in structure.atoms if atom.label_asym_id == chain_id],
+            "gemmi_structure": gemmi_from_atoms(
+                [atom for atom in structure.atoms if atom.label_asym_id == chain_id],
+                structure.entry_id,
+            ),
             "connections": [
                 conn
                 for conn in structure.connections

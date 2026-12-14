@@ -27,6 +27,7 @@ from pandora.canonicalisation.modified_residues import _map_modified_residues
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AltlocRules,
     AssemblyChainCopy,
@@ -128,7 +129,12 @@ def test_apply_chain_map_updates_atoms_and_asyms():
     atoms = [_atom(label_asym_id="C")]
     asym_units = [AsymRecord(id="C", entity_id="1", auth_id="C")]
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    structure = structure.model_copy(update={"atoms": atoms, "asym_units": asym_units})
+    structure = structure.model_copy(
+        update={
+            "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
+            "asym_units": asym_units,
+        }
+    )
 
     new_atoms, new_asyms, _ = _apply_chain_map(atoms, asym_units, structure, {"C": "A"})
 
@@ -1089,7 +1095,9 @@ def test_canonicalise_structure_raises_on_unresolved_validation_failure():
         else a.model_copy(update={"label_seq_id": 1, "label_comp_id": "GLY"})
         for i, a in enumerate(structure.atoms[:4])
     ]
-    structure = structure.model_copy(update={"atoms": colliding_atoms})
+    structure = structure.model_copy(
+        update={"gemmi_structure": gemmi_from_atoms(colliding_atoms, structure.entry_id)}
+    )
     policy = canonicalisationPolicy(
         policy_id="strict",
         policy_name="strict",

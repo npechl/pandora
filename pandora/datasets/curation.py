@@ -8,6 +8,7 @@ from pandora.canonicalisation.modified_residues import STANDARD_RESIDUES
 from pandora.canonicalisation.raw_categories import _drop_stale_raw_categories
 from pandora.datasets.completeness import chain_completeness
 from pandora.datasets.records import extract_chain_records
+from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.canonicalisation import LigandRules
 from pandora.schemas.common import DiagnosticBundle
 from pandora.schemas.dataset import (
@@ -254,7 +255,10 @@ def _drop_chains(structure: Structure, chain_ids: set[str]) -> Structure:
 
     dropped = structure.model_copy(
         update={
-            "atoms": [a for a in structure.atoms if a.label_asym_id not in chain_ids],
+            "gemmi_structure": gemmi_from_atoms(
+                [a for a in structure.atoms if a.label_asym_id not in chain_ids],
+                structure.entry_id,
+            ),
             "asym_units": [u for u in structure.asym_units if u.id not in chain_ids],
         }
     )
@@ -358,7 +362,12 @@ def _apply_content_rules(structure: Structure, rules: ContentRules) -> Structure
     )
     return _drop_stale_references(
         structure,
-        structure.model_copy(update={"atoms": atoms, "asym_units": asym_units}),
+        structure.model_copy(
+            update={
+                "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
+                "asym_units": asym_units,
+            }
+        ),
     )
 
 

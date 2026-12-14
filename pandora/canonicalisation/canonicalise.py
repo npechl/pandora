@@ -29,6 +29,7 @@ from pandora.canonicalisation.modified_residues import (
 from pandora.canonicalisation.raw_categories import _drop_stale_raw_categories
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
+from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     CanonicalMappings,
     canonicalisationPolicy,
@@ -233,7 +234,7 @@ def canonicalise_structure(
         structure.model_copy(
             update={
                 "raw": raw,
-                "atoms": atoms,
+                "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
                 "asym_units": asym_units,
                 "entities": entities,
                 "assemblies": assemblies,

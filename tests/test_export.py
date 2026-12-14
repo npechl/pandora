@@ -12,6 +12,7 @@ from pandora.export import (
     write_records,
 )
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AssemblyRules,
     ChainCopyRecord,
@@ -218,7 +219,9 @@ def test_write_fasta_strips_whitespace(tmp_path):
 
 def test_structure_to_mmcif_refuses_structure_without_atoms(tmp_path):
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    empty = structure.model_copy(update={"atoms": []})
+    empty = structure.model_copy(
+        update={"gemmi_structure": gemmi_from_atoms([], structure.entry_id)}
+    )
 
     with pytest.raises(ValueError, match="no atoms"):
         structure_to_mmcif(empty, tmp_path / "empty.cif")
