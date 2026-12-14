@@ -57,6 +57,8 @@ pandora structures canonicalise raw/ canonical/ --policy datasets/canonicalisati
 
 `canonical/` then holds `structures/<mid>/<entry>.cif` (the PDB archive layout), `entries.jsonl` (per entry: structure path, policy, which transforms ran), `chain_copies.jsonl` (symmetry-copy chains and their source, which mmCIF has no field for), `mappings.jsonl` (one line per entry: original-to-canonical chain, residue, assembly, entity, altloc and modified-residue mappings), `failures.jsonl` (inputs that raised; the run carries on) and `summary.json`. Output files are named by the parsed entry ID, whatever the input file is called, and a second input with the same entry ID is skipped and recorded in `failures.jsonl` as `DuplicateEntry`. When the canonicalisation policy sets [`max_atoms`](../reference/policies.md#max_atoms), the command estimates each entry's atom count before parsing it and records an entry above the limit as `TooLarge` (counted in `entries_too_large`). [Canonicalisation](canonicalisation.md) shows how to read the outputs with `jq`.
 
+`--workers N` canonicalises `N` entries at a time, one process each (default 1). The outputs are the same for any `N`, in the same order; only the timestamps differ. At most `4 × N` entries are in flight at once, and workers write their own structure files, so memory grows with `N` parsed structures, not with the size of the input.
+
 ## structures curate {: #structures-curate }
 
 Apply quality/organism/content rules from a `DatasetCurationPolicy` YAML to a `structures canonicalise` folder (or any structures input):
@@ -66,7 +68,7 @@ pandora structures curate canonical/ curated/ --policy curation.yaml --table-for
 # curated: 5 retained, 0 excluded -> curated/
 ```
 
-`curated/` then holds `structures/` (kept entries), `entries.jsonl` (per kept entry: structure path, method, resolution, chain count, policy), `chains.jsonl` (per kept chain: sequence, completeness, method, resolution, `copy_of` for symmetry copies), `exclusions.jsonl` (per dropped entry or chain, with its reason), `failures.jsonl` and `summary.json`. It reads `chain_copies` from a canonicalise folder when present. Repeated entry IDs are dropped here, as in `structures canonicalise`.
+`curated/` then holds `structures/` (kept entries), `entries.jsonl` (per kept entry: structure path, method, resolution, chain count, policy), `chains.jsonl` (per kept chain: sequence, completeness, method, resolution, `copy_of` for symmetry copies), `exclusions.jsonl` (per dropped entry or chain, with its reason), `failures.jsonl` and `summary.json`. It reads `chain_copies` from a canonicalise folder when present. Repeated entry IDs are dropped here, as in `structures canonicalise`. `--workers N` works as in `structures canonicalise`.
 
 where `curation.yaml` is a minimal policy:
 

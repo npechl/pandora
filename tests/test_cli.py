@@ -1,6 +1,7 @@
 import argparse
 import gzip
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -33,6 +34,7 @@ from pandora.similarity import interface_similarity
 
 FIXTURES_DIR = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif"
 CANON_POLICY = Path(__file__).parent.parent / "datasets" / "canonicalisation.yaml"
+CURATION_POLICY = Path(__file__).parent.parent / "datasets" / "policies" / "ppi-v2.1-quality.yaml"
 
 _GROUPS = [
     "entries",
@@ -613,6 +615,64 @@ def test_canonicalise_reads_entries_file_and_writes_parquet(tmp_path):
     assert [r.entry_id for r in rows] == ["104M"]
     summary = json.loads((out / "summary.json").read_text())
     assert summary["input"] == str(entries.resolve())
+
+
+_WORKER_FIXTURES = ["1r2x", "1al4", "179d", "13qn", "13sd", "1a02", "1a7f"]
+
+
+def _canonicalise_then_curate(raw: Path, policy: Path, root: Path, workers: int) -> Path:
+    """Run canonicalise then curate on raw with `workers`; return root."""
+
+    common = ["--table-format", "jsonl", "--workers", str(workers)]
+    main(["structures", "canonicalise", str(raw), str(root / "canon"), "--policy", str(policy)]
+         + common)  # fmt: skip
+    main(["structures", "curate", str(root / "canon"), str(root / "cur")]
+         + ["--policy", str(CURATION_POLICY), *common])  # fmt: skip
+    return root
+
+
+def _without_times(rows: list[dict]) -> list[dict]:
+    """Rows without their `*_at` timestamps."""
+
+    return [{k: v for k, v in row.items() if not k.endswith("_at")} for row in rows]
+
+
+def test_workers_match_sequential(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for entry in _WORKER_FIXTURES:
+        shutil.copy(FIXTURES_DIR / entry[1:3] / f"{entry}.cif", raw / f"{entry}.cif")
+    shutil.copy(raw / "1al4.cif", raw / "zz_dup.cif")  # same entry id: a duplicate failure
+    policy = tmp_path / "canon.yaml"
+    # 13sd and 1a02 go over: the TooLarge path runs in the workers too.
+    policy.write_text(CANON_POLICY.read_text() + "\nmax_atoms: 2600\n")
+
+    one = _canonicalise_then_curate(raw, policy, tmp_path / "one", workers=1)
+    three = _canonicalise_then_curate(raw, policy, tmp_path / "three", workers=3)
+
+    for step in ("canon", "cur"):
+        files_one = sorted(p.relative_to(one / step) for p in (one / step).rglob("*.cif"))
+        files_three = sorted(p.relative_to(three / step) for p in (three / step).rglob("*.cif"))
+        assert files_one == files_three and files_one
+        for rel in files_one:
+            assert (one / step / rel).read_bytes() == (three / step / rel).read_bytes(), rel
+        for name in ("entries", "chains", "exclusions", "chain_copies"):
+            path = one / step / f"{name}.jsonl"
+            if path.exists():
+                assert _without_times(_jsonl(path)) == _without_times(
+                    _jsonl(three / step / f"{name}.jsonl")
+                ), (step, name)
+        for name in ("failures.jsonl", "mappings.jsonl"):
+            path = one / step / name
+            if path.exists():
+                assert path.read_text() == (three / step / name).read_text(), (step, name)
+        summary_one = json.loads((one / step / "summary.json").read_text())
+        summary_three = json.loads((three / step / "summary.json").read_text())
+        assert summary_one["counts"] == summary_three["counts"], step
+
+    canon_counts = json.loads((one / "canon" / "summary.json").read_text())["counts"]
+    assert canon_counts["entries_too_large"] == 2
+    assert canon_counts["entries_failed"] == 3  # 13sd and 1a02 too large + the duplicate
 
 
 def test_curate_flat_folder_and_everything_excluded(tmp_path):
@@ -3922,3 +3982,33 @@ def test_out_may_not_be_any_input_folder(tmp_path, argv):
     with pytest.raises(SystemExit, match=f"^{argv[0]} {argv[1]}: .*is an input folder"):
         main([*args, "--overwrite"])
     assert (folders["X"] / "summary.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "two"])
+def test_workers_must_be_a_positive_whole_number(tmp_path, value):
+    with pytest.raises(SystemExit) as exc:
+        main(["structures", "canonicalise", str(tmp_path), str(tmp_path / "o")]
+             + ["--policy", str(CANON_POLICY), "--workers", value])  # fmt: skip
+    assert exc.value.code == 2
+
+
+def test_canonical_output_does_not_depend_on_hash_seed(tmp_path):
+    # Assembly expansion once iterated a set of operator ids, so the order
+    # of copied bonds and helices changed with Python's string hash seed.
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for entry in ("13dg", "1auy"):
+        shutil.copy(FIXTURES_DIR / entry[1:3] / f"{entry}.cif", raw / f"{entry}.cif")
+    policy = Path(__file__).parent / "golden" / "policies" / "ppi-v2.1-canonicalisation.yaml"
+    outputs = []
+    for seed in ("1", "2"):
+        out = tmp_path / f"seed{seed}"
+        subprocess.run(
+            [sys.executable, "-m", "pandora", "structures", "canonicalise", str(raw), str(out)]
+            + ["--policy", str(policy)],
+            check=True,
+            capture_output=True,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        outputs.append({p.name: p.read_bytes() for p in sorted(out.rglob("*.cif"))})
+    assert outputs[0] == outputs[1]
