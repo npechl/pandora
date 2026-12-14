@@ -1,0 +1,39 @@
+# PPI v2.1, part A: canonicalisation policy.
+# See design/specs/2026-10-19-ppi-v21-prepare-entries-design.md.
+policy_id: ppi-v2.1-a-canonicalisation
+policy_name: PPI v2.1 part A canonicalisation
+policy_version: 1.0.0
+description: >
+  Builds biological assembly 1 from the asymmetric unit, keeps original
+  chain ids and label_seq_id numbering (so residues line up with SEQRES),
+  maps MSE to MET, and drops waters, ions and ligands.
+
+# Size guard before parsing (10ic ran out of memory on codon). The
+# estimate includes waters and ligands, so it is an upper bound on the
+# atoms curation's max_atoms counts.
+max_atoms: 1000000
+
+identifier_rules:
+  chain_id:
+    strategy: preserve
+  residue_numbering:
+    strategy: preserve       # chain_completeness needs label_seq_id
+
+assembly_rules:
+  strategy: standardize_biological_assembly
+  preferred_assembly_source: first   # v2.1: biological assembly 1
+
+entity_rules:
+  strategy: preserve         # not merge_equivalent_entities (SEQRES lookup bug)
+
+modified_residue_rules:
+  strategy: map_to_parent    # MSE -> MET before the non-standard filter
+
+ligand_rules:
+  strategy: filter           # v2.1 pre-processing 8: protein only
+  keep_waters: false
+  keep_ions: false
+  keep_nonpolymer_ligands: false
+
+altloc_rules:
+  strategy: select_best_occupancy

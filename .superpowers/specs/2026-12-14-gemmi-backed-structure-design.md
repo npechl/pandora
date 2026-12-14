@@ -68,13 +68,13 @@ class Structure(BaseModel):
     entities: list[EntityRecord]
     asym_units: list[AsymRecord]
     assemblies: list[AssemblyRecord]
-    connections: list[ConnRecord]          # small; stays pydantic
-    secondary_structure: SSRecord          # small; stays pydantic
+    connections: list[ConnRecord]  # small; stays pydantic
+    secondary_structure: SSRecord  # small; stays pydantic
     raw: dict[str, list[dict[str, str | None]]]
-    gemmi_structure: gemmi.Structure       # NEW: atoms, residues, chains
+    gemmi_structure: gemmi.Structure  # NEW: atoms, residues, chains
 
     @property
-    def atoms(self) -> list[AtomSiteRecord]: ...   # view, built on demand
+    def atoms(self) -> list[AtomSiteRecord]: ...  # view, built on demand
 ```
 
 - **Source of truth.** The atoms live in `gemmi_structure` only: model 1,
