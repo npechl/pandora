@@ -69,7 +69,8 @@ def _expand_connections(
     left as-is (not duplicated).
     """
 
-    operator_ids = {op_id for _, op_id in copy_by_source_and_op}
+    # In first-copy order: a set would follow the per-process string hash.
+    operator_ids = list(dict.fromkeys(op_id for _, op_id in copy_by_source_and_op))
     expanded: list[ConnRecord] = []
     for conn in connections:
         for op_id in operator_ids:
@@ -108,7 +109,8 @@ def _expand_span_records(
     copied into new assembly chains, same operator-matching rule as
     `_expand_connections`."""
 
-    operator_ids = {op_id for _, op_id in copy_by_source_and_op}
+    # In first-copy order: a set would follow the per-process string hash.
+    operator_ids = list(dict.fromkeys(op_id for _, op_id in copy_by_source_and_op))
     expanded: list[_SpanRecordT] = []
     for rec in records:
         for op_id in operator_ids:
