@@ -87,3 +87,22 @@ def test_record_ids_are_unquoted():
 
     conf = structure.secondary_structure.conf_records[0]
     assert conf.id == "HELX_RH_AL_P1"
+
+
+def test_parser_reads_file_once(monkeypatch):
+    # One read of the file: the CIF document; the structure is built from it.
+    def _no_second_read(*args, **kwargs):
+        raise AssertionError("gemmi.read_structure called")
+
+    monkeypatch.setattr(gemmi, "read_structure", _no_second_read)
+    structure, _, status = mmcif_to_structure(str(MMCIF_PATH))
+    assert status == "success"
+    assert structure.atoms
+
+
+def test_multi_model_keeps_selected_model_only():
+    path = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "a7" / "1a7f.cif"
+    structure, _, _ = mmcif_to_structure(str(path), model_num=2)
+    assert len(structure.gemmi_structure) == 1
+    assert structure.atoms
+    assert {a.pdbx_PDB_model_num for a in structure.atoms} == {2}

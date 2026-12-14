@@ -10,7 +10,6 @@ from pandora.schemas.structure import (
     AssemblyOperRecord,
     AssemblyRecord,
     AsymRecord,
-    AtomSiteRecord,
     ConfRecord,
     ConnPartner,
     ConnRecord,
@@ -113,8 +112,8 @@ def _extract_raw(block: object) -> dict[str, list[dict[str, str | None]]]:
 def _load(
     path_to_mmcif: str, diag: DiagnosticBundle
 ) -> tuple[gemmi.Structure, gemmi.cif.Block] | None:
-    """gemmi structure and CIF block of the file, or None (with an error
-    in diag) if it can't be read or has no model."""
+    """gemmi structure and CIF block of the file (read once), or None (with
+    an error in diag) if it can't be read or has no model."""
 
     def _fail(code: str, message: str) -> None:
         diag.errors.append(Diagnostic(code=code, severity="error", message=message))
@@ -122,13 +121,16 @@ def _load(
     if not path_to_mmcif.strip():
         return _fail("EMPTY_CONTENT", "mmCIF content is empty")
     try:
-        st = gemmi.read_structure(path_to_mmcif, format=gemmi.CoorFormat.Mmcif)
+        block = gemmi.cif.read(path_to_mmcif).sole_block()
     except (OSError, ValueError, RuntimeError) as exc:
         return _fail("PARSE_ERROR", str(exc))
     try:
-        block = gemmi.cif.read(path_to_mmcif).sole_block()
-    except (OSError, ValueError, RuntimeError) as exc:
-        return _fail("CIF_PARSE_ERROR", str(exc))
+        st = gemmi.make_structure_from_block(block)
+    except (ValueError, RuntimeError) as exc:
+        return _fail("PARSE_ERROR", str(exc))
+    # As gemmi.read_structure does: one chain per name, not one per run of
+    # _atom_site rows.
+    st.merge_chain_parts()
     if len(st) == 0:
         return _fail("NO_MODEL", "Structure contains no models")
     return st, block
@@ -246,53 +248,35 @@ def _residue_seq(res: gemmi.Residue) -> tuple[int | None, str | None]:
     return seq_num, (ins if ins not in (" ", "\x00", "") else None)
 
 
-def _atoms(
-    model: gemmi.Model, subchain_to_entity: dict[str, str]
-) -> tuple[list[AtomSiteRecord], dict[str, str]]:
-    """Atom records of model, and each label_asym_id's auth_asym_id."""
+def _keep_model(
+    st: gemmi.Structure, model: gemmi.Model, subchain_to_entity: dict[str, str]
+) -> dict[str, str]:
+    """Reduce st to `model` and normalise it to Pandora's atom conventions
+    (see `pandora.schemas._gemmi_atoms`); return each label_asym_id's
+    auth_asym_id."""
 
+    keep = model.num
+    for i in reversed(range(len(st))):
+        if st[i].num != keep:
+            del st[i]
     asym_auth_map: dict[str, str] = {}
-    atoms: list[AtomSiteRecord] = []
     counter = 0
-
-    for chain in model:
+    for chain in st[0]:
         for res in chain:
             sc = res.subchain
             if sc and sc not in asym_auth_map:
                 asym_auth_map[sc] = chain.name
-
-            is_polymer = res.entity_type == gemmi.EntityType.Polymer
-            seq_num, ins_code = _residue_seq(res)
-
+            res.het_flag = "A" if res.entity_type == gemmi.EntityType.Polymer else "H"
+            res.entity_id = subchain_to_entity.get(sc or "", "")
+            seq_num, ins = _residue_seq(res)
+            res.label_seq = seq_num if res.het_flag == "A" else None
+            if ins is None and res.seqid.icode != " ":
+                res.seqid = gemmi.SeqId(res.seqid.num, " ")
             for atom in res:
                 counter += 1
-                atoms.append(
-                    AtomSiteRecord(
-                        group_PDB="ATOM" if is_polymer else "HETATM",
-                        id=atom.serial if atom.serial > 0 else counter,
-                        type_symbol=atom.element.name,
-                        label_atom_id=atom.name,
-                        label_alt_id=(
-                            atom.altloc if atom.altloc not in ("\x00", " ", "") else None
-                        ),
-                        label_comp_id=res.name,
-                        label_asym_id=sc or "",
-                        label_entity_id=subchain_to_entity.get(sc or "", ""),
-                        label_seq_id=seq_num if is_polymer else None,
-                        pdbx_PDB_ins_code=ins_code,
-                        Cartn_x=atom.pos.x,
-                        Cartn_y=atom.pos.y,
-                        Cartn_z=atom.pos.z,
-                        occupancy=atom.occ,
-                        B_iso_or_equiv=atom.b_iso,
-                        auth_seq_id=str(res.seqid.num),
-                        auth_comp_id=res.name,
-                        auth_asym_id=chain.name,
-                        auth_atom_id=atom.name,
-                        pdbx_PDB_model_num=model.num,
-                    )
-                )
-    return atoms, asym_auth_map
+                if atom.serial <= 0:
+                    atom.serial = counter
+    return asym_auth_map
 
 
 def _asym_units(st: gemmi.Structure, asym_auth_map: dict[str, str]) -> list[AsymRecord]:
@@ -518,8 +502,8 @@ def mmcif_to_structure(
     )
 
     subchain_to_entity = {sc: ent.name for ent in st.entities for sc in ent.subchains}
-    atoms, asym_auth_map = _atoms(model, subchain_to_entity)
-    if not atoms:
+    asym_auth_map = _keep_model(st, model, subchain_to_entity)
+    if st[0].count_atom_sites() == 0:
         diag.warnings.append(
             Diagnostic(
                 code="MISSING_ATOM_SITE",
@@ -558,11 +542,11 @@ def mmcif_to_structure(
             entry=EntryRecord(id=eid, title=_cs(raw_title) if raw_title else None),
             entities=_entities(st, entity_desc, entity_poly),
             asym_units=_asym_units(st, asym_auth_map),
-            atoms=atoms,
             connections=connections,
             assemblies=[_assembly(asm, asm_meta.get(asm.name, {})) for asm in st.assemblies],
             secondary_structure=SSRecord(conf_records=conf_records, sheet_strands=sheet_strands),
             raw=_extract_raw(block),
+            gemmi_structure=st,
         ),
         diag,
         "warning" if diag.warnings else "success",
