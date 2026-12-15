@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from pandora._gemmi import atom_count, iter_residues, remove_residues, remove_subchains
+from pandora._gemmi import (
+    atom_count,
+    clear_altlocs,
+    iter_residues,
+    remove_residues,
+    remove_subchains,
+)
 from pandora.schemas._gemmi_atoms import gemmi_from_atoms
 from pandora.schemas.structure import AtomSiteRecord
 
@@ -58,3 +64,13 @@ def test_iter_residues_in_file_order():
 def test_atom_count_counts_every_atom():
     st = gemmi_from_atoms([_atom("A", 1), _atom("A", 1, "CB"), _atom("B", 1)], "X")
     assert atom_count(st) == 3
+
+
+def test_clear_altlocs_clears_every_altloc():
+    atoms = [_atom("A", 1), _atom("A", 2, "CB"), _atom("B", 1)]
+    atoms[1] = atoms[1].model_copy(update={"label_alt_id": "B"})
+    st = gemmi_from_atoms(atoms, "X")
+
+    clear_altlocs(st[0])
+
+    assert [a.altloc for c in st[0] for r in c for a in r] == ["\x00"] * 3

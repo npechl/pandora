@@ -10,6 +10,10 @@ from collections.abc import Callable, Iterator
 
 import gemmi
 
+NO_ALTLOC = "\x00"
+# Atoms with an altloc code (gemmi selection syntax).
+WITH_ALTLOC = gemmi.Selection(":!")
+
 
 def iter_residues(st: gemmi.Structure) -> Iterator[tuple[gemmi.Chain, gemmi.Residue]]:
     """(chain, residue) pairs of st's first model, in file order."""
@@ -17,6 +21,19 @@ def iter_residues(st: gemmi.Structure) -> Iterator[tuple[gemmi.Chain, gemmi.Resi
     for chain in st[0]:
         for residue in chain:
             yield chain, residue
+
+
+def clear_altlocs(model: gemmi.Model) -> None:
+    """Set every atom's altloc in model to none. Only residues that have
+    altloc atoms are visited atom by atom."""
+
+    # The selection copy keeps every chain and residue, so they line up.
+    marked = WITH_ALTLOC.copy_model_selection(model)
+    for chain, marked_chain in zip(model, marked):
+        for residue, marked_residue in zip(chain, marked_chain):
+            if len(marked_residue):
+                for atom in residue:
+                    atom.altloc = NO_ALTLOC
 
 
 def ins_code(residue: gemmi.Residue) -> str | None:

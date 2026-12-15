@@ -112,7 +112,6 @@ def test_view_records_behave_like_validated_ones():
     assert atom.model_copy(update={"id": 99}).id == 99
 
 
-@pytest.mark.xfail(strict=True, reason="contacts (annotations/entry.py) move to gemmi in Task 9")
 def test_no_internal_atoms_readers():
     import ast
 

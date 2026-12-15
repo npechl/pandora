@@ -2,6 +2,7 @@ from collections import Counter
 from itertools import combinations
 from pathlib import Path
 
+import gemmi
 import pytest
 from pydantic import ValidationError
 
@@ -1302,3 +1303,59 @@ def test_label_interface_gaps_skips_non_polymer_and_same_chain_rows():
     (row,) = label_interface_gaps(rows, _missing(A={3}, B=set()))
     assert (row.gaps_1, row.label) == (0, "ok")
     check_layer_columns(row.model_dump().keys(), "interface_labels")
+
+
+# gemmi NeighborSearch contacts ----------------------------------------------
+
+
+def test_contact_at_exact_cutoff_is_kept():
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", x=0.0),
+            _atom(id=2, label_asym_id="B", entity_id="2", x=4.0),
+        ]
+    )
+
+    rows = annotate_chain_interfaces(structure, distance_cutoff=4.0)
+
+    assert [r.distance for r in rows] == [4.0]
+
+
+def test_chain_interfaces_ignore_symmetry_images():
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", x=0.25),
+            _atom(id=2, label_asym_id="B", entity_id="2", x=9.75),
+        ]
+    )
+    # 9.5 A apart as written, but 0.5 A apart through the cell's image.
+    structure.gemmi_structure.cell = gemmi.UnitCell(10, 10, 10, 90, 90, 90)
+
+    assert annotate_chain_interfaces(structure, distance_cutoff=4.0) == []
+
+
+def test_chain_interfaces_count_contacts_across_altlocs():
+    # Two conformers that never coexist still counted as a contact before
+    # the gemmi migration; keep it so.
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", alt_id="A", x=0.0),
+            _atom(id=2, label_asym_id="B", entity_id="2", alt_id="B", x=3.0),
+        ]
+    )
+
+    rows = annotate_chain_interfaces(structure, distance_cutoff=4.0)
+
+    assert [r.distance for r in rows] == [3.0]
+
+
+def test_contacts_do_not_use_atom_records(monkeypatch):
+    structure = _load("1a2c")
+
+    def _no_atoms(self):
+        raise AssertionError("contacts read Structure.atoms")
+
+    monkeypatch.setattr(Structure, "atoms", property(_no_atoms))
+
+    assert annotate_chain_interfaces(structure)
+    assert annotate_ligand_contacts(structure)

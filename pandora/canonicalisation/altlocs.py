@@ -4,7 +4,7 @@ from collections import defaultdict
 
 import gemmi
 
-from pandora._gemmi import iter_residues, remove_residues
+from pandora._gemmi import NO_ALTLOC, WITH_ALTLOC, iter_residues, remove_residues
 from pandora.schemas.canonicalisation import (
     AltlocSelectionMapping,
     AltlocSelectionMappingItem,
@@ -17,15 +17,10 @@ _SELECTION_REASON = {
 }
 
 
-_NO_ALTLOC = "\x00"
-# Atoms with an altloc code (gemmi selection syntax).
-_WITH_ALTLOC = gemmi.Selection(":!")
-
-
 def _has_altloc(atom: gemmi.Atom) -> bool:
     """Whether atom carries a real altloc code."""
 
-    return atom.altloc not in (_NO_ALTLOC, " ")
+    return atom.altloc not in (NO_ALTLOC, " ")
 
 
 def _site(residue: gemmi.Residue) -> tuple:
@@ -98,7 +93,7 @@ def _resolve_altlocs(
     by_site: dict[tuple, dict[str, list[tuple[str, float, float]]]] = defaultdict(
         lambda: defaultdict(list)
     )
-    for chain in _WITH_ALTLOC.copy_model_selection(st[0]):
+    for chain in WITH_ALTLOC.copy_model_selection(st[0]):
         for residue in chain:
             if len(residue) == 0:  # the copy keeps residues without altlocs
                 continue
@@ -141,7 +136,7 @@ def _keep_selected_altlocs(st: gemmi.Structure, selected_altloc: dict[tuple, str
             if not _has_altloc(atom):
                 continue
             if atom.altloc == selected:
-                atom.altloc = _NO_ALTLOC
+                atom.altloc = NO_ALTLOC
             else:
                 del residue[index]
     # Compositional disorder leaves the unselected residue without atoms.
