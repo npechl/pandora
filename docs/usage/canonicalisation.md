@@ -606,15 +606,12 @@ To measure how much of each chain is missing against SEQRES, without changing th
     print("  kept:", kept)
 
     # The same filter on its own, without the rest of canonicalisation.
-    atoms, asym_units = filter_ligands(
-        list(structure.atoms),
-        list(structure.asym_units),
-        structure.entities,
+    filtered = filter_ligands(
+        structure,
         LigandRules(strategy="filter", keep_waters=False, keep_ions=True),
         DiagnosticBundle(),
-        structure.entry_id,
     )
-    print("filter_ligands, keep ions:", len(structure.atoms), "->", len(atoms))
+    print("filter_ligands, keep ions:", len(structure.atoms), "->", len(filtered.atoms))
     ```
 
     ```text

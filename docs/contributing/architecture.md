@@ -53,7 +53,7 @@ reading/writing the same types as files instead of in-memory objects — see
 |---|---|---|
 | `canonicalise_structure()` | `Structure`, [`canonicalisationPolicy`](#canonicalisation-policy) | `(Structure, CanonicalMappings, canonicalisationProvenance)` |
 | `chain_copy_records()` | canonical `Structure`, `CanonicalMappings` | `list[ChainCopyRecord]`, one per symmetry-copy chain still in the structure (mmCIF has no field for it) |
-| `filter_ligands()` | `atoms`, `asym_units`, `entities`, `LigandRules` | `(atoms, asym_units)` filtered — one of `canonicalise_structure()`'s nine internal rule steps, also callable on its own |
+| `filter_ligands()` | `Structure`, `LigandRules`, `DiagnosticBundle` | `Structure` with ligand atoms and `asym_units` filtered — one of `canonicalise_structure()`'s nine internal rule steps, also callable on its own |
 
 ### Metadata
 

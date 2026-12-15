@@ -270,7 +270,9 @@ def _drop_stale_references(original: Structure, filtered: Structure) -> Structur
     lists and entities that refer to chains or residues original had and
     filtered lost (else its mmCIF export won't re-parse)."""
 
-    raw, _ = _drop_stale_raw_categories(filtered.raw, original.atoms, filtered.atoms)
+    raw, _ = _drop_stale_raw_categories(
+        filtered.raw, original.gemmi_structure, filtered.gemmi_structure
+    )
     return _drop_stale_chain_references(filtered.model_copy(update={"raw": raw}))
 
 
@@ -352,22 +354,8 @@ def _apply_content_rules(structure: Structure, rules: ContentRules) -> Structure
         keep_ions=rules.keep_ions,
         keep_nonpolymer_ligands=rules.keep_ligands,
     )
-    atoms, asym_units = filter_ligands(
-        list(structure.atoms),
-        list(structure.asym_units),
-        structure.entities,
-        ligand_rules,
-        DiagnosticBundle(),
-        structure.entry_id,
-    )
     return _drop_stale_references(
-        structure,
-        structure.model_copy(
-            update={
-                "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
-                "asym_units": asym_units,
-            }
-        ),
+        structure, filter_ligands(structure, ligand_rules, DiagnosticBundle())
     )
 
 

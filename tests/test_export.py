@@ -351,3 +351,17 @@ def test_structure_to_mmcif_does_not_read_atoms_view(tmp_path, monkeypatch):
     monkeypatch.setattr(Structure, "atoms", property(_no_view))
     structure_to_mmcif(structure, tmp_path / "out.cif")
     export_chain_mmcif(structure, "A", tmp_path / "chain.cif")
+
+
+def test_anisotropic_adps_come_only_from_raw(tmp_path):
+    # 10kz has _atom_site_anisotrop. gemmi keeps the ADPs on its atoms, but
+    # the writer emits the category only verbatim from `raw`, so a structure
+    # whose raw copy was dropped (as stale) gets none.
+    structure, _, _ = mmcif_to_structure(str(MMCIF_DIR / "0k" / "10kz.cif"))
+    assert "_atom_site_anisotrop" in structure.raw
+    raw = {k: v for k, v in structure.raw.items() if k != "_atom_site_anisotrop"}
+
+    path = structure_to_mmcif(structure.model_copy(update={"raw": raw}), tmp_path / "out.cif")
+
+    block = gemmi.cif.read(str(path)).sole_block()
+    assert not block.find_mmcif_category("_atom_site_anisotrop.")

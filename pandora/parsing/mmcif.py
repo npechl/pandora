@@ -535,13 +535,20 @@ def mmcif_to_structure(
         "SHEET_RANGE_PARSE_ERROR",
     )
 
+    entities = _entities(st, entity_desc, entity_poly)
+    asym_units = _asym_units(st, asym_auth_map)
+    # Structure.entities is the only entity list: gemmi's writer would
+    # prefer its own over residue.entity_id, and it goes stale once chains
+    # or entities are renamed.
+    st.entities.clear()
+
     raw_title = block.find_value("_struct.title")
     return (
         Structure(
             entry_id=eid,
             entry=EntryRecord(id=eid, title=_cs(raw_title) if raw_title else None),
-            entities=_entities(st, entity_desc, entity_poly),
-            asym_units=_asym_units(st, asym_auth_map),
+            entities=entities,
+            asym_units=asym_units,
             connections=connections,
             assemblies=[_assembly(asm, asm_meta.get(asm.name, {})) for asm in st.assemblies],
             secondary_structure=SSRecord(conf_records=conf_records, sheet_strands=sheet_strands),

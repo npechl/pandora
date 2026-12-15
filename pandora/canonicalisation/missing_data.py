@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+import gemmi
+
+from pandora._gemmi import iter_residues, remove_residues, remove_subchains
 from pandora.schemas.common import Diagnostic, DiagnosticBundle
 from pandora.schemas.structure import (
     AsymRecord,
-    AtomSiteRecord,
     EntityRecord,
 )
 
@@ -27,38 +29,49 @@ def _backbone_by_entity(
     }
 
 
+def _polymer_key(residue: gemmi.Residue) -> tuple:
+    """(chain, auth seq, label seq, comp) of a polymer residue."""
+
+    return (residue.subchain, residue.seqid.num, residue.label_seq, residue.name)
+
+
 def _handle_missing_atoms(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     rules,
     diagnostics: DiagnosticBundle,
     entry_id: str,
     entities: list[EntityRecord],
-) -> list[AtomSiteRecord]:
-    """Flag/drop polymer residues missing backbone atoms, per the
-    missing_atoms rules."""
+) -> None:
+    """Flag/drop polymer residues of st (mutated) missing backbone atoms,
+    per the missing_atoms rules."""
 
     strategy = rules.strategy
     if strategy in ("preserve", "impute"):
-        return atoms
+        return
 
     backbone_by_entity = _backbone_by_entity(entities)
-    polymer_by_residue: dict[tuple, list[AtomSiteRecord]] = defaultdict(list)
-    for a in atoms:
-        if a.group_PDB == "ATOM":
-            polymer_by_residue[
-                (
-                    a.label_asym_id,
-                    a.auth_seq_id,
-                    a.label_seq_id,
-                    a.label_comp_id,
-                )
-            ].append(a)
+    # Backbone names (by the key's first residue's entity) and those found,
+    # per polymer residue key, in order of first appearance. find_atom
+    # keeps the per-atom work in gemmi.
+    backbone_by_key: dict[tuple, frozenset[str]] = {}
+    present_by_key: dict[tuple, set[str]] = {}
+    for _, residue in iter_residues(st):
+        if residue.het_flag != "A":
+            continue
+        key = _polymer_key(residue)
+        backbone = backbone_by_key.get(key)
+        if backbone is None:
+            backbone = backbone_by_key[key] = backbone_by_entity.get(
+                residue.entity_id, _PROTEIN_BACKBONE
+            )
+            present_by_key[key] = set()
+        present_by_key[key].update(
+            name for name in backbone if residue.find_atom(name, "*") is not None
+        )
 
     drop_residues: set[tuple] = set()
-    for key, res_atoms in polymer_by_residue.items():
-        present = {a.label_atom_id for a in res_atoms}
-        backbone = backbone_by_entity.get(res_atoms[0].label_entity_id, _PROTEIN_BACKBONE)
-        missing = backbone - present
+    for key, present in present_by_key.items():
+        missing = backbone_by_key[key] - present
         if missing:
             asym_id, _auth_seq_id, seq_id, comp_id = key
             if rules.record_missingness:
@@ -81,45 +94,35 @@ def _handle_missing_atoms(
             if strategy == "drop_partial_residue":
                 drop_residues.add(key)
 
-    if not drop_residues:
-        return atoms
-
-    return [
-        a
-        for a in atoms
-        if a.group_PDB != "ATOM"
-        or (
-            a.label_asym_id,
-            a.auth_seq_id,
-            a.label_seq_id,
-            a.label_comp_id,
+    if drop_residues:
+        remove_residues(
+            st,
+            lambda chain, residue: (
+                residue.het_flag == "A" and _polymer_key(residue) in drop_residues
+            ),
         )
-        not in drop_residues
-    ]
 
 
 def _handle_missing_residues(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     rules,
     diagnostics: DiagnosticBundle,
     entry_id: str,
-) -> list[AtomSiteRecord]:
-    """Flag/drop chain segments with sequence gaps, per the
+) -> None:
+    """Flag/drop chain segments of st (mutated) with sequence gaps, per the
     missing_residues rules."""
 
     strategy = rules.strategy
     record = rules.record_gaps
 
     if strategy == "preserve" and not record:
-        return atoms
+        return
 
-    chain_seq_ids: dict[str, list[int]] = defaultdict(list)
-    chain_seen: dict[str, set] = defaultdict(set)
-    for a in atoms:
-        if a.group_PDB == "ATOM" and a.label_seq_id is not None:
-            if a.label_seq_id not in chain_seen[a.label_asym_id]:
-                chain_seen[a.label_asym_id].add(a.label_seq_id)
-                chain_seq_ids[a.label_asym_id].append(a.label_seq_id)
+    # seq ids per chain, each once, in order of first appearance
+    chain_seq_ids: dict[str, dict[int, None]] = defaultdict(dict)
+    for _, residue in iter_residues(st):
+        if residue.het_flag == "A" and residue.label_seq is not None:
+            chain_seq_ids[residue.subchain][residue.label_seq] = None
 
     gap_chains: set[str] = set()
     for chain, seq_ids in chain_seq_ids.items():
@@ -147,27 +150,25 @@ def _handle_missing_residues(
                     )
 
     if strategy == "drop_chain_segment" and gap_chains:
-        return [a for a in atoms if a.label_asym_id not in gap_chains]
-
-    return atoms
+        remove_subchains(st, gap_chains)
 
 
 def _handle_incomplete_chains(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     asym_units: list[AsymRecord],
     rules,
-) -> tuple[list[AtomSiteRecord], list[AsymRecord]]:
-    """Exclude or truncate chains with non-contiguous residue numbering,
-    per the rules."""
+) -> list[AsymRecord]:
+    """Exclude or truncate chains of st (mutated) with non-contiguous
+    residue numbering, per the rules."""
 
     strategy = rules.strategy
     if strategy == "preserve":
-        return atoms, asym_units
+        return asym_units
 
     chain_seq_ids: dict[str, set[int]] = defaultdict(set)
-    for a in atoms:
-        if a.group_PDB == "ATOM" and a.label_seq_id is not None:
-            chain_seq_ids[a.label_asym_id].add(a.label_seq_id)
+    for _, residue in iter_residues(st):
+        if residue.het_flag == "A" and residue.label_seq is not None:
+            chain_seq_ids[residue.subchain].add(residue.label_seq)
 
     incomplete = {
         chain
@@ -177,33 +178,34 @@ def _handle_incomplete_chains(
 
     if strategy == "exclude":
         keep = {a.id for a in asym_units} - incomplete
-        return (
-            [a for a in atoms if a.label_asym_id in keep],
-            [a for a in asym_units if a.id in keep],
-        )
+        remove_residues(st, lambda chain, residue: residue.subchain not in keep)
+        return [a for a in asym_units if a.id in keep]
 
     # truncate_to_complete_regions: keep longest contiguous run per
     # incomplete chain
     keep_ids = {chain: _longest_run(chain_seq_ids[chain]) for chain in incomplete}
-    return [
-        a
-        for a in atoms
-        if a.label_asym_id not in incomplete or a.label_seq_id in keep_ids[a.label_asym_id]
-    ], asym_units
+    remove_residues(
+        st,
+        lambda chain, residue: (
+            residue.subchain in incomplete and residue.label_seq not in keep_ids[residue.subchain]
+        ),
+    )
+    return asym_units
 
 
 def _drop_emptied_records(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     asym_units: list[AsymRecord],
     entities: list[EntityRecord],
     diagnostics: DiagnosticBundle,
     entry_id: str,
 ) -> tuple[list[AsymRecord], list[EntityRecord]]:
-    """asym_units and entities without the ones no atom refers to any more,
-    with a CHAIN_EMPTIED warning per dropped asym unit."""
+    """asym_units and entities without the ones no atom of st refers to any
+    more, with a CHAIN_EMPTIED warning per dropped asym unit."""
 
-    asym_ids = {a.label_asym_id for a in atoms}
-    entity_ids = {a.label_entity_id for a in atoms}
+    residues = [residue for _, residue in iter_residues(st) if len(residue)]
+    asym_ids = {residue.subchain for residue in residues}
+    entity_ids = {residue.entity_id for residue in residues}
     entity_type = {e.id: e.type for e in entities}
     for u in asym_units:
         if u.id not in asym_ids:

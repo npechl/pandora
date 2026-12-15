@@ -1,27 +1,29 @@
 from __future__ import annotations
 
-from pandora.schemas.structure import AtomSiteRecord
+import gemmi
+
+from pandora._gemmi import iter_residues
 
 # A raw category with a column whose name contains one of these refers to
 # chains or residues by id.
 _INDEX_COLUMN_MARKERS = ("asym_id", "seq_id", "strand_id")
 
 
-def _residue_keys(atoms: list[AtomSiteRecord]) -> set[tuple[str, int | None]]:
-    """(chain, residue) ids present in atoms."""
+def _residue_keys(st: gemmi.Structure) -> set[tuple[str, int | None]]:
+    """(chain, residue) ids of the residues in st that have atoms."""
 
-    return {(a.label_asym_id, a.label_seq_id) for a in atoms}
+    return {(r.subchain, r.label_seq) for _, r in iter_residues(st) if len(r)}
 
 
 def _drop_stale_raw_categories(
     raw: dict[str, list[dict[str, str | None]]],
-    original_atoms: list[AtomSiteRecord],
-    canonical_atoms: list[AtomSiteRecord],
+    original: gemmi.Structure,
+    current: gemmi.Structure,
 ) -> tuple[dict[str, list[dict[str, str | None]]], list[str]]:
     """Raw without chain/residue-indexed categories, if canonicalisation
     changed which chains or residues exist; plus the dropped names."""
 
-    if _residue_keys(original_atoms) == _residue_keys(canonical_atoms):
+    if _residue_keys(original) == _residue_keys(current):
         return raw, []
     stale = sorted(
         category

@@ -231,13 +231,16 @@ def _write_struct_asym(block: gemmi.cif.Block, structure: Structure) -> None:
 def _write_atom_site(block: gemmi.cif.Block, structure: Structure) -> None:
     """Write the `_atom_site` category from structure.gemmi_structure, with
     gemmi's writer (every `_ATOM_SITE_FIELDS` column, plus
-    `pdbx_formal_charge`)."""
+    `pdbx_formal_charge`). gemmi also writes the atoms' anisotropic ADPs;
+    those are removed: `_atom_site_anisotrop` comes only verbatim from
+    `raw`, as before."""
 
     groups = gemmi.MmcifOutputGroups(False)
     groups.atoms = True
     groups.group_pdb = True
     groups.auth_all = True
     structure.gemmi_structure.update_mmcif_block(block, groups)
+    block.find_mmcif_category("_atom_site_anisotrop.").erase()
 
 
 def _write_struct_conn(block: gemmi.cif.Block, structure: Structure) -> None:

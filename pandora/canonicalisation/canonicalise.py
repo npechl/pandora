@@ -14,7 +14,7 @@ from pandora.canonicalisation.entities import (
     _normalize_entities,
     _remap_raw_entity_ids,
 )
-from pandora.canonicalisation.ligands import filter_ligands
+from pandora.canonicalisation.ligands import _filter_ligands
 from pandora.canonicalisation.missing_data import (
     _drop_emptied_records,
     _handle_incomplete_chains,
@@ -29,7 +29,6 @@ from pandora.canonicalisation.modified_residues import (
 from pandora.canonicalisation.raw_categories import _drop_stale_raw_categories
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
-from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     CanonicalMappings,
     canonicalisationPolicy,
@@ -39,7 +38,6 @@ from pandora.schemas.common import DiagnosticBundle
 from pandora.schemas.structure import (
     AssemblyRecord,
     AsymRecord,
-    AtomSiteRecord,
     ConnRecord,
     EntityRecord,
     SSRecord,
@@ -117,7 +115,7 @@ def canonicalise_structure(
     record = pr.record_original_mappings
     diagnostics = DiagnosticBundle()
 
-    original_atoms = structure.atoms
+    original_st = structure.gemmi_structure
     original_raw = structure.raw
     st = structure.gemmi_structure.clone()
     asym_units: list[AsymRecord] = list(structure.asym_units)
@@ -169,28 +167,21 @@ def canonicalise_structure(
         diagnostics,
         structure.entry_id,
     )
-    # Transition (until the filtering steps run on gemmi): convert at
-    # their boundary.
-    atoms: list[AtomSiteRecord] = atoms_from_gemmi(st)
-
     # handle_missing_atoms ---------------------------------------
-    atoms = _handle_missing_atoms(
-        atoms, mdr.missing_atoms, diagnostics, structure.entry_id, entities
-    )
+    _handle_missing_atoms(st, mdr.missing_atoms, diagnostics, structure.entry_id, entities)
 
     # handle_missing_residues ---------------------------------------
-    atoms = _handle_missing_residues(atoms, mdr.missing_residues, diagnostics, structure.entry_id)
+    _handle_missing_residues(st, mdr.missing_residues, diagnostics, structure.entry_id)
 
     # handle_incomplete_chains -------------------------------------
-    atoms, asym_units = _handle_incomplete_chains(atoms, asym_units, mdr.incomplete_chains)
+    asym_units = _handle_incomplete_chains(st, asym_units, mdr.incomplete_chains)
 
     # resolve_altlocs ------------------------------
-    atoms, altloc_selection_mapping = _resolve_altlocs(atoms, ar)
+    altloc_selection_mapping = _resolve_altlocs(st, ar)
 
     # normalize_residue_numbering ---------------------------------
     # After the gap checks (renumbering makes every chain contiguous)
     # and altloc resolution (so compositional disorder gets one number).
-    st = gemmi_from_atoms(atoms, structure.entry_id)
     residue_number_mapping = _normalize_residue_numbering(
         st,
         chain_map,
@@ -203,21 +194,18 @@ def canonicalise_structure(
     entities, asym_units, entity_mapping, entity_id_map = _normalize_entities(
         entities, asym_units, st, er, record
     )
-    atoms = atoms_from_gemmi(st)
 
     # filter_ligands ---------------------------------------
-    atoms, asym_units = filter_ligands(
-        atoms, asym_units, entities, lr, diagnostics, structure.entry_id
-    )
+    asym_units = _filter_ligands(st, asym_units, entities, lr, diagnostics, structure.entry_id)
 
     # drop_emptied_records ---------------------------------------
     # Last, so it sees every step that removes atoms.
     asym_units, entities = _drop_emptied_records(
-        atoms, asym_units, entities, diagnostics, structure.entry_id
+        st, asym_units, entities, diagnostics, structure.entry_id
     )
 
     # validate_canonical_structure ---------------------------------------
-    status = _validate(atoms, asym_units, vr, diagnostics, structure.entry_id)
+    status = _validate(st, asym_units, vr, diagnostics, structure.entry_id)
     if status == "failed":
         # Errors if any, else the warnings that warnings_as_errors failed on.
         reasons = diagnostics.errors or diagnostics.warnings
@@ -229,7 +217,7 @@ def canonicalise_structure(
 
     # Verbatim categories that index chains or residues would contradict
     # the new atoms, so they go (and are listed in the provenance).
-    raw, dropped_raw_categories = _drop_stale_raw_categories(original_raw, original_atoms, atoms)
+    raw, dropped_raw_categories = _drop_stale_raw_categories(original_raw, original_st, st)
     # Verbatim `entity_id` columns follow the canonical entity ids.
     raw = _remap_raw_entity_ids(raw, entity_id_map)
 
@@ -238,7 +226,7 @@ def canonicalise_structure(
         structure.model_copy(
             update={
                 "raw": raw,
-                "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
+                "gemmi_structure": st,
                 "asym_units": asym_units,
                 "entities": entities,
                 "assemblies": assemblies,

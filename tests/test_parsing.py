@@ -106,3 +106,14 @@ def test_multi_model_keeps_selected_model_only():
     assert len(structure.gemmi_structure) == 1
     assert structure.atoms
     assert {a.pdbx_PDB_model_num for a in structure.atoms} == {2}
+
+
+def test_gemmi_structure_takes_entity_ids_from_residues_only():
+    # gemmi's writer prefers its own entity list over residue.entity_id;
+    # that list would go stale once canonicalisation renames chains or
+    # entities, so Structure.entities is the only entity list.
+    structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
+    st = structure.gemmi_structure
+    assert len(st.entities) == 0
+    assert structure.entities
+    assert all(residue.entity_id for chain in st[0] for residue in chain)
