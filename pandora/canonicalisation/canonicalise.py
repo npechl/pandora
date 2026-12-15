@@ -29,7 +29,7 @@ from pandora.canonicalisation.modified_residues import (
 from pandora.canonicalisation.raw_categories import _drop_stale_raw_categories
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
-from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     CanonicalMappings,
     canonicalisationPolicy,
@@ -151,16 +151,18 @@ def canonicalise_structure(
     secondary_structure = structure.secondary_structure
 
     # normalize_assemblies --------------------------------
+    # Transition (until the steps before it run on gemmi): convert at the
+    # boundary.
+    st = gemmi_from_atoms(atoms, structure.entry_id)
     (
         assemblies,
-        atoms,
         asym_units,
         connections,
         secondary_structure,
         assembly_mapping,
     ) = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         connections,
         secondary_structure,
@@ -170,6 +172,7 @@ def canonicalise_structure(
         diagnostics,
         structure.entry_id,
     )
+    atoms = atoms_from_gemmi(st)
 
     # handle_missing_atoms ---------------------------------------
     atoms = _handle_missing_atoms(

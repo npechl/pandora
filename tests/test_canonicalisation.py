@@ -27,7 +27,7 @@ from pandora.canonicalisation.modified_residues import _map_modified_residues
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
 from pandora.parsing import mmcif_to_structure
-from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AltlocRules,
     AssemblyChainCopy,
@@ -600,9 +600,10 @@ def test_select_first_assembly_keeps_only_the_first():
     rules = AssemblyRules(strategy="select_first_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, _, _, _, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms([], "test")
+    result, _, _, _, _ = _normalize_assemblies(
         assemblies,
-        [],
+        st,
         [],
         [],
         SSRecord(),
@@ -622,9 +623,10 @@ def test_standardize_biological_assembly_noop_without_assemblies():
     atoms = [_atom(label_asym_id="A")]
     asym_units = [AsymRecord(id="A", entity_id="1")]
 
-    result, new_atoms, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
         [],
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -634,6 +636,7 @@ def test_standardize_biological_assembly_noop_without_assemblies():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert result == []
     assert new_atoms == atoms
@@ -669,9 +672,10 @@ def test_standardize_biological_assembly_identity_only_is_unchanged():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, new_atoms, new_asyms, _, _, mapping = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, _, _, mapping = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -681,6 +685,7 @@ def test_standardize_biological_assembly_identity_only_is_unchanged():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert [a.label_asym_id for a in new_atoms] == ["A"]
     assert [a.id for a in new_asyms] == ["A"]
@@ -716,9 +721,10 @@ def test_standardize_biological_assembly_expands_symmetry_copy():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, new_atoms, new_asyms, _, _, mapping = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, _, _, mapping = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -728,6 +734,7 @@ def test_standardize_biological_assembly_expands_symmetry_copy():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     # The generator lists A under operator 2 only, so the untransformed A
     # isn't part of the assembly.
@@ -811,9 +818,10 @@ def test_standardize_biological_assembly_drops_chains_outside_assembly():
         end_label_seq_id=5,
     )
 
-    _, new_atoms, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(conf_records=[helix_b]),
@@ -823,6 +831,7 @@ def test_standardize_biological_assembly_drops_chains_outside_assembly():
         DiagnosticBundle(),
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert [a.label_asym_id for a in new_atoms] == ["A"]
     assert [a.id for a in new_asyms] == ["A"]
@@ -847,9 +856,10 @@ def test_standardize_biological_assembly_expands_intra_chain_connection():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -889,9 +899,10 @@ def test_standardize_biological_assembly_drops_inter_chain_connection_when_only_
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -928,9 +939,10 @@ def test_standardize_biological_assembly_expands_inter_chain_connection_when_bot
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -970,9 +982,10 @@ def test_standardize_biological_assembly_expands_secondary_structure():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, _, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, _, new_ss, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         ss,
@@ -1005,9 +1018,10 @@ def test_standardize_biological_assembly_pdbe_source_falls_back_with_warning():
     )
     diagnostics = DiagnosticBundle()
 
-    result, _, _, _, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms([], "test")
+    result, _, _, _, _ = _normalize_assemblies(
         assemblies,
-        [],
+        st,
         [],
         [],
         SSRecord(),

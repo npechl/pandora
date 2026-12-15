@@ -6,9 +6,29 @@ They mutate the structure they are given: call them on a clone, never on a
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import gemmi
+
+
+def iter_residues(st: gemmi.Structure) -> Iterator[tuple[gemmi.Chain, gemmi.Residue]]:
+    """(chain, residue) pairs of st's first model, in file order."""
+
+    for chain in st[0]:
+        for residue in chain:
+            yield chain, residue
+
+
+def atom_count(st: gemmi.Structure) -> int:
+    """Number of atoms in st's first model."""
+
+    return st[0].count_atom_sites()
+
+
+def remove_subchains(st: gemmi.Structure, subchains: set[str]) -> int:
+    """Remove every residue whose subchain is in subchains; return how many went."""
+
+    return remove_residues(st, lambda chain, residue: residue.subchain in subchains)
 
 
 def remove_residues(st: gemmi.Structure, drop: Callable[[gemmi.Chain, gemmi.Residue], bool]) -> int:
