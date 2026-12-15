@@ -130,8 +130,7 @@ def _run(
     ]
     result["contacts"] = [r.model_dump(mode="json") for r in annotate_chain_interfaces(curated)]
     result["residue_records"] = [
-        [r.chain_id, r.seq_id, r.comp_id, [a.label_atom_id for a in r.atoms]]
-        for r in extract_residue_records(curated)
+        [r.chain_id, r.seq_id, r.comp_id, r.atom_names] for r in extract_residue_records(curated)
     ]
     return result
 

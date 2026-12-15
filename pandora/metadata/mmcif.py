@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
+from pandora._gemmi import iter_residues
 from pandora.metadata.utils import (
     WATER_COMP_IDS,
     RawRow,
@@ -252,8 +253,8 @@ def extract_ligand_metadata(
 
     Reads `_pdbx_entity_nonpoly` (joined with `_chem_comp` for name and
     formula) for one record per distinct (entity, ligand) pair. Falls
-    back to deriving ligand records from HETATM records in
-    `structure.atoms` when neither category is present.
+    back to deriving ligand records from the structure's HETATM residues
+    when neither category is present.
 
     Args:
         structure: The parsed structure to extract ligands from.
@@ -435,13 +436,13 @@ def _ligands_from_atoms(
     `_pdbx_entity_nonpoly` category is present."""
 
     by_comp: dict[tuple[str | None, str], set[str]] = defaultdict(set)
-    for atom in structure.atoms:
-        if atom.group_PDB != "HETATM":
+    for _, residue in iter_residues(structure.gemmi_structure):
+        if residue.het_flag != "H" or not len(residue):
             continue
-        comp_id = atom.label_comp_id
+        comp_id = residue.name
         if not include_waters and comp_id.upper() in WATER_COMP_IDS:
             continue
-        by_comp[(atom.label_entity_id, comp_id)].add(atom.label_asym_id)
+        by_comp[(residue.entity_id, comp_id)].add(residue.subchain)
 
     return [
         LigandMetadataRecord(

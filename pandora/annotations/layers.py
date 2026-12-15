@@ -13,6 +13,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from pandora._gemmi import ins_code, iter_residues
 from pandora.annotations.entry import polymer_asym_ids
 from pandora.schemas.annotation import LayerTemplate
 from pandora.schemas.structure import Structure
@@ -171,24 +172,25 @@ def _build_index(structure: Structure) -> _Index:
         if unit.id in polymers and unit.auth_id:
             index.polymers_by_auth.setdefault(unit.auth_id, []).append(unit.id)
     seen: set[_Residue] = set()
-    for atom in structure.atoms:
-        ins = _as_ins(atom.pdbx_PDB_ins_code)
+    for chain, gemmi_residue in iter_residues(structure.gemmi_structure):
+        if not len(gemmi_residue):
+            continue
+        ins = _as_ins(ins_code(gemmi_residue))
+        auth_seq = str(gemmi_residue.seqid.num)
         residue = (
-            atom.label_asym_id,
-            atom.label_seq_id,
-            atom.auth_asym_id,
-            atom.auth_seq_id,
+            gemmi_residue.subchain,
+            gemmi_residue.label_seq,
+            chain.name,
+            auth_seq,
             ins or None,
         )
         if residue in seen:
             continue
         seen.add(residue)
-        index.comp_of[residue] = atom.label_comp_id
-        if atom.label_seq_id is not None:
-            index.by_label[(atom.label_asym_id, atom.label_seq_id)] = residue
-        if atom.auth_asym_id is not None and atom.auth_seq_id is not None:
-            key = (atom.auth_asym_id, atom.auth_seq_id, ins)
-            index.by_auth.setdefault(key, []).append(residue)
+        index.comp_of[residue] = gemmi_residue.name
+        if gemmi_residue.label_seq is not None:
+            index.by_label[(gemmi_residue.subchain, gemmi_residue.label_seq)] = residue
+        index.by_auth.setdefault((chain.name, auth_seq, ins), []).append(residue)
     _index_sequence(index, structure)
     return index
 

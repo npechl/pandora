@@ -96,15 +96,6 @@ def polymer_asym_ids(structure: Structure) -> set[str]:
     }
 
 
-def atoms_by_asym_id(structure: Structure) -> dict[str, list[AtomSiteRecord]]:
-    """Structure.atoms grouped by label_asym_id."""
-
-    grouped: dict[str, list[AtomSiteRecord]] = defaultdict(list)
-    for atom in structure.atoms:
-        grouped[atom.label_asym_id].append(atom)
-    return grouped
-
-
 def annotate_chain_interfaces(
     structure: Structure,
     distance_cutoff: float = 4.0,

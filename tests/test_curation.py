@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from pandora.canonicalisation import canonicalise_structure
 from pandora.datasets import (
     curate_structure,
@@ -727,5 +729,27 @@ def test_residue_records_carry_author_keys():
 
 
 def test_residue_record_without_author_keys_still_loads():
-    record = ResidueRecord(entry_id="1abc", chain_id="A", seq_id=1, comp_id="ALA", atoms=[])
+    record = ResidueRecord(
+        entry_id="1abc", chain_id="A", seq_id=1, comp_id="ALA", atom_names=[], coords=[]
+    )
     assert record.auth_chain_id is None and record.ins_code is None
+
+
+def test_residue_record_names_and_coords_align():
+    import gemmi
+
+    structure = _load("1a2c")
+    st = gemmi.read_structure(str(MMCIF_DIR / "a2" / "1a2c.cif"))
+    st.setup_entities()
+    first_atom = {}
+    for chain in st[0]:
+        for residue in chain:
+            first_atom.setdefault((residue.subchain, residue.label_seq), residue[0])
+
+    records = extract_residue_records(structure)
+    assert records
+    for record in records:
+        assert len(record.atom_names) == len(record.coords) > 0
+        atom = first_atom[(record.chain_id, record.seq_id)]
+        assert record.atom_names[0] == atom.name
+        assert record.coords[0] == pytest.approx((atom.pos.x, atom.pos.y, atom.pos.z), abs=1e-3)

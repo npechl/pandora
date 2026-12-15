@@ -110,3 +110,25 @@ def test_view_records_behave_like_validated_ones():
     assert atom == rebuilt
     assert atom.model_dump() == rebuilt.model_dump()
     assert atom.model_copy(update={"id": 99}).id == 99
+
+
+@pytest.mark.xfail(strict=True, reason="contacts (annotations/entry.py) move to gemmi in Task 9")
+def test_no_internal_atoms_readers():
+    import ast
+
+    package = Path(__file__).parent.parent / "pandora"
+    allowed = {"schemas/_gemmi_atoms.py", "schemas/structure.py"}
+    readers = []
+    for path in sorted(package.rglob("*.py")):
+        relative = path.relative_to(package).as_posix()
+        if relative in allowed:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            # gemmi's MmcifOutputGroups has an `atoms` flag of its own.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "atoms"
+                and ast.unparse(node.value) != "groups"
+            ):
+                readers.append(f"{relative}:{node.lineno}")
+    assert readers == []
