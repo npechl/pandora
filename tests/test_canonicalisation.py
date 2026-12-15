@@ -466,6 +466,8 @@ def test_canonicalise_structure_drops_asyms_and_entities_without_atoms(entry_id,
 
 # validation --------------------------------------------------------------
 
+_ASYM_A = [AsymRecord(id="A", entity_id="1")]
+
 
 def test_validate_does_not_flag_a_normal_multi_atom_residue():
     atoms = [
@@ -474,7 +476,9 @@ def test_validate_does_not_flag_a_normal_multi_atom_residue():
     ]
     diagnostics = DiagnosticBundle()
 
-    status = _validate(gemmi_from_atoms(atoms, "test"), [], ValidationRules(), diagnostics, "test")
+    status = _validate(
+        gemmi_from_atoms(atoms, "test"), _ASYM_A, ValidationRules(), diagnostics, "test"
+    )
 
     assert status == "success"
     assert not diagnostics.errors
@@ -491,7 +495,7 @@ def test_validate_flags_a_genuine_residue_number_collision_once():
     diagnostics = DiagnosticBundle()
     rules = ValidationRules(fail_on_unresolved_issues=False)
 
-    status = _validate(gemmi_from_atoms(atoms, "test"), [], rules, diagnostics, "test")
+    status = _validate(gemmi_from_atoms(atoms, "test"), _ASYM_A, rules, diagnostics, "test")
 
     assert status == "warning"
     assert len(diagnostics.errors) == 1
@@ -509,6 +513,26 @@ def test_validate_fails_when_fail_on_unresolved_issues():
     status = _validate(gemmi_from_atoms(atoms, "test"), [], rules, diagnostics, "test")
 
     assert status == "failed"
+
+
+def test_validate_flags_residues_that_disagree_with_asym_units():
+    # Residue in a subchain with no asym unit, and one whose entity differs
+    # from its asym unit's: the gemmi residues and the records disagree.
+    atoms = [
+        _atom(id=1, label_seq_id=1, label_asym_id="A", entity_id="1"),
+        _atom(id=2, label_seq_id=1, label_asym_id="B", entity_id="1"),
+        _atom(id=3, label_seq_id=1, label_asym_id="C", entity_id="1"),
+    ]
+    asyms = [AsymRecord(id="A", entity_id="1"), AsymRecord(id="C", entity_id="2")]
+    diagnostics = DiagnosticBundle()
+    rules = ValidationRules(fail_on_unresolved_issues=False)
+
+    _validate(gemmi_from_atoms(atoms, "test"), asyms, rules, diagnostics, "test")
+
+    mismatches = [e for e in diagnostics.errors if e.code == "RECORD_MISMATCH"]
+    assert len(mismatches) == 2
+    assert "B" in mismatches[0].message
+    assert "C" in mismatches[1].message
 
 
 def test_validate_strict_promotes_warnings_to_errors():

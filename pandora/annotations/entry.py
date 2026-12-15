@@ -241,7 +241,8 @@ def _contacts(model: gemmi.Model, cutoff: float) -> list[tuple[_ResidueKey, _Res
 
     # An empty cell: no symmetry images. The search radius has a margin;
     # the exact test is below (gemmi's is strict).
-    search = gemmi.NeighborSearch(model, gemmi.UnitCell(), cutoff + 0.01).populate(include_h=True)
+    search = gemmi.NeighborSearch(model, gemmi.UnitCell(), _grid_radius(model, cutoff + 0.01))
+    search.populate(include_h=True)
     contact_search = gemmi.ContactSearch(cutoff + 0.01)
     contact_search.ignore = gemmi.ContactSearch.Ignore.SameChain
     found = []
@@ -256,6 +257,20 @@ def _contacts(model: gemmi.Model, cutoff: float) -> list[tuple[_ResidueKey, _Res
             )
         )
     return found
+
+
+def _grid_radius(model: gemmi.Model, radius: float) -> float:
+    """radius, raised so the neighbour grid over model's bounding box has at
+    most ~100 cells per edge (a dense grid of small cells over far-apart
+    chains takes gigabytes)."""
+
+    holder = gemmi.Structure()
+    holder.add_model(model)
+    box = holder.calculate_box()
+    if box.minimum.x > box.maximum.x:  # no atoms
+        return radius
+    edge = max(box.get_size().x, box.get_size().y, box.get_size().z)
+    return max(radius, edge / 100)
 
 
 def _residue_key(residue: gemmi.Residue) -> _ResidueKey:

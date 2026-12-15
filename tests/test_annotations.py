@@ -1366,3 +1366,37 @@ def test_contacts_do_not_use_atom_records(monkeypatch):
 
     assert annotate_chain_interfaces(structure)
     assert annotate_ligand_contacts(structure)
+
+
+def test_contacts_memory_stays_bounded_for_far_apart_chains():
+    # The neighbour grid spans the bounding box: chains 3000 A apart must not
+    # allocate a dense grid of 5 A cells (several GB). Run in a child process
+    # so its peak memory is measured on its own.
+    import subprocess
+    import sys
+
+    code = """
+import resource, sys, gemmi
+from pandora.annotations.entry import _contacts
+model = gemmi.Model(1)
+for name, x in (("A", 0.0), ("B", 3000.0)):
+    chain = gemmi.Chain(name)
+    residue = gemmi.Residue()
+    residue.name = "GLY"
+    residue.seqid = gemmi.SeqId(1, " ")
+    residue.subchain = name
+    atom = gemmi.Atom()
+    atom.name = "CA"
+    atom.element = gemmi.Element("C")
+    atom.pos = gemmi.Position(x, x, x)
+    residue.add_atom(atom)
+    chain.add_residue(residue)
+    model.add_chain(chain)
+assert _contacts(model, 5.0) == []
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(peak // (1024 * 1024) if sys.platform == "darwin" else peak // 1024)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert int(out) < 400, f"peak {out.strip()} MB"

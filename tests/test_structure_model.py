@@ -142,3 +142,19 @@ def test_atoms_view_warns():
 
     with pytest.warns(DeprecationWarning, match="use Structure.gemmi_structure"):
         structure.atoms
+
+
+def test_structure_without_atoms_reads_as_empty():
+    # No atoms given, or atoms lost through a JSON round trip (gemmi_structure
+    # is not dumped): readers see an empty structure, not a missing model.
+    from pandora.annotations import annotate_chain_interfaces
+    from pandora.datasets import extract_chain_records, extract_residue_records
+
+    bare = Structure(entry_id="X", entry=EntryRecord(id="X"))
+    parsed, _, _ = mmcif_to_structure(str(FIXTURES / "04" / "104m.cif"))
+    reloaded = Structure.model_validate(parsed.model_dump())
+    for structure in (bare, reloaded):
+        assert structure.gemmi_structure[0].count_atom_sites() == 0
+        assert extract_chain_records(structure) == []
+        assert extract_residue_records(structure) == []
+        assert annotate_chain_interfaces(structure) == []

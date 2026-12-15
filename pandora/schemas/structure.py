@@ -341,6 +341,14 @@ class SSRecord(BaseModel):
     sheet_strands: list[SheetStrandRecord] = Field(default_factory=list)
 
 
+def _empty_gemmi_structure() -> gemmi.Structure:
+    """A gemmi structure with one empty model: no atoms, but readable."""
+
+    st = gemmi.Structure()
+    st.add_model(gemmi.Model(1))
+    return st
+
+
 class Structure(BaseModel):
     """Pandora's typed mmCIF data model: one parsed structure, with
     everything not promoted to a typed field kept verbatim in `raw`.
@@ -378,7 +386,7 @@ class Structure(BaseModel):
     # all non-atom_site cif categories not explicitly modelled above
     raw: dict[str, list[dict[str, str | None]]] = Field(default_factory=dict)
     gemmi_structure: gemmi.Structure = Field(
-        default_factory=gemmi.Structure, exclude=True, repr=False
+        default_factory=_empty_gemmi_structure, exclude=True, repr=False
     )
     # The atoms view, built once per gemmi object (which never changes).
     _atoms_cache: tuple[gemmi.Structure, list[AtomSiteRecord]] | None = PrivateAttr(default=None)

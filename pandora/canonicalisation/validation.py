@@ -41,6 +41,7 @@ def _validate(
         )
 
     _check_residue_collisions(st, diagnostics, entry_id)
+    _check_records_agree(st, asym_units, diagnostics, entry_id)
 
     if rules.strictness == "strict":
         for w in list(diagnostics.warnings):
@@ -94,3 +95,35 @@ def _check_residue_collisions(
                     entry_id=entry_id,
                 )
             )
+
+
+def _check_records_agree(
+    st: gemmi.Structure,
+    asym_units: list[AsymRecord],
+    diagnostics: DiagnosticBundle,
+    entry_id: str,
+) -> None:
+    """Add an error for each subchain whose residues have no asym unit or a
+    different entity than their asym unit."""
+
+    entity_of = {a.id: a.entity_id for a in asym_units}
+    flagged: set[str] = set()
+    for _, residue in iter_residues(st):
+        subchain = residue.subchain
+        if subchain in flagged or len(residue) == 0:
+            continue
+        if subchain not in entity_of:
+            problem = "has no asym unit"
+        elif residue.entity_id != entity_of[subchain]:
+            problem = f"has entity {residue.entity_id!r}, its asym unit {entity_of[subchain]!r}"
+        else:
+            continue
+        flagged.add(subchain)
+        diagnostics.errors.append(
+            Diagnostic(
+                code="RECORD_MISMATCH",
+                severity="error",
+                message=f"Residues of subchain {subchain} {problem}",
+                entry_id=entry_id,
+            )
+        )
