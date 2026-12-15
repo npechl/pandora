@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import gemmi
+
+from pandora._gemmi import iter_residues
 from pandora.schemas.canonicalisation import (
     ModifiedResidueMapping,
     ModifiedResidueMappingItem,
     ModifiedResidueRules,
 )
 from pandora.schemas.common import Diagnostic, DiagnosticBundle
-from pandora.schemas.structure import AsymRecord, AtomSiteRecord, ConnRecord
+from pandora.schemas.structure import AsymRecord, ConnRecord
 
 STANDARD_RESIDUES = frozenset(
     {
@@ -23,17 +26,18 @@ _BUILTIN_PARENTS = {"MSE": "MET"}
 
 
 def _map_modified_residues(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     mod_rows: list[dict[str, str | None]],
     rules: ModifiedResidueRules,
     diagnostics: DiagnosticBundle,
     entry_id: str,
-) -> tuple[list[AtomSiteRecord], ModifiedResidueMapping]:
-    """Rename modified polymer residues to their parent, per the rules."""
+) -> ModifiedResidueMapping:
+    """Rename modified polymer residues in st (mutated) to their parent,
+    per the rules."""
 
     mapping = ModifiedResidueMapping()
     if rules.strategy == "preserve":
-        return atoms, mapping
+        return mapping
 
     parents = {
         (row.get("label_asym_id"), row.get("label_seq_id"), comp): parent
@@ -42,14 +46,14 @@ def _map_modified_residues(
     }
     wanted = set(rules.comp_ids)
     seen: set[tuple[str, str, str]] = set()
-    result: list[AtomSiteRecord] = []
-    for a in atoms:
-        comp = a.label_comp_id
-        if a.label_seq_id is None or comp in STANDARD_RESIDUES or (wanted and comp not in wanted):
-            result.append(a)
+    for _, residue in iter_residues(st):
+        comp = residue.name
+        seq_id = residue.label_seq
+        if seq_id is None or comp in STANDARD_RESIDUES or (wanted and comp not in wanted):
             continue
 
-        key = (a.label_asym_id, str(a.label_seq_id), comp)
+        chain_id = residue.subchain
+        key = (chain_id, str(seq_id), comp)
         parent = parents.get(key) or _BUILTIN_PARENTS.get(comp)
         first = key not in seen
         seen.add(key)
@@ -60,44 +64,34 @@ def _map_modified_residues(
                         code="MODIFIED_RESIDUE_UNMAPPED",
                         severity="warning",
                         message=(
-                            f"No parent known for {comp} {a.label_seq_id} "
-                            f"in chain {a.label_asym_id}; left unmapped"
+                            f"No parent known for {comp} {seq_id} "
+                            f"in chain {chain_id}; left unmapped"
                         ),
                         entry_id=entry_id,
-                        context={
-                            "chain": a.label_asym_id,
-                            "seq_id": a.label_seq_id,
-                            "comp_id": comp,
-                        },
+                        context={"chain": chain_id, "seq_id": seq_id, "comp_id": comp},
                     )
                 )
-            result.append(a)
             continue
 
         if first:
             mapping.items.append(
                 ModifiedResidueMappingItem(
-                    chain_id=a.label_asym_id,
-                    seq_id=a.label_seq_id,
-                    auth_seq_id=a.auth_seq_id,
+                    chain_id=chain_id,
+                    seq_id=seq_id,
+                    auth_seq_id=str(residue.seqid.num),
                     original_comp_id=comp,
                     parent_comp_id=parent,
                 )
             )
-        update: dict[str, object] = {
-            "label_comp_id": parent,
-            "auth_comp_id": parent,
-            "group_PDB": "ATOM",
-        }
-        if comp == "MSE" and a.label_atom_id == "SE":
-            update |= {
-                "label_atom_id": "SD",
-                "auth_atom_id": "SD",
-                "type_symbol": "S",
-            }
-        result.append(a.model_copy(update=update))
+        residue.name = parent
+        residue.het_flag = "A"
+        if comp == "MSE":
+            for atom in residue:
+                if atom.name == "SE":
+                    atom.name = "SD"
+                    atom.element = gemmi.Element("S")
 
-    return result, mapping
+    return mapping
 
 
 def _renamed_residues(

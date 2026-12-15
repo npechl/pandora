@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+import gemmi
+
+from pandora._gemmi import iter_residues
 from pandora.schemas.canonicalisation import (
     EntityMapping,
     EntityMappingItem,
 )
 from pandora.schemas.structure import (
     AsymRecord,
-    AtomSiteRecord,
     EntityRecord,
 )
 
@@ -16,18 +18,17 @@ from pandora.schemas.structure import (
 def _normalize_entities(
     entities: list[EntityRecord],
     asym_units: list[AsymRecord],
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     rules,
     record: bool,
 ) -> tuple[
     list[EntityRecord],
     list[AsymRecord],
-    list[AtomSiteRecord],
     EntityMapping,
     dict[str, str],
 ]:
     """Apply the entity id/merge strategy to entities, propagating ids to
-    asym_units/atoms, per rules. Also returns the original -> canonical id
+    asym_units and st's residues (mutated), per rules. Also returns the original -> canonical id
     map (empty when ids are kept)."""
 
     if rules.strategy == "preserve":
@@ -40,7 +41,7 @@ def _normalize_entities(
                         original_entity_ids=[ent.id],
                     )
                 )
-        return entities, asym_units, atoms, mapping, {}
+        return entities, asym_units, mapping, {}
 
     if rules.strategy == "standardize":
         new_entities, entity_id_map, mapping = _standardize_entities(
@@ -49,10 +50,10 @@ def _normalize_entities(
     elif rules.strategy == "merge_equivalent_entities":
         new_entities, entity_id_map, mapping = _merge_equivalent_entities(entities, record)
     else:
-        return entities, asym_units, atoms, EntityMapping(), {}
+        return entities, asym_units, EntityMapping(), {}
 
-    new_asyms, new_atoms = _propagate_entity_ids(asym_units, atoms, entity_id_map)
-    return new_entities, new_asyms, new_atoms, mapping, entity_id_map
+    new_asyms = _propagate_entity_ids(asym_units, st, entity_id_map)
+    return new_entities, new_asyms, mapping, entity_id_map
 
 
 def _standardize_entities(
@@ -120,27 +121,18 @@ def _merge_equivalent_entities(
 
 def _propagate_entity_ids(
     asym_units: list[AsymRecord],
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     entity_id_map: dict[str, str],
-) -> tuple[list[AsymRecord], list[AtomSiteRecord]]:
-    """asym_units and atoms with entity ids rewritten through
-    entity_id_map."""
+) -> list[AsymRecord]:
+    """asym_units with entity ids rewritten through entity_id_map; st's
+    residues (mutated) likewise."""
 
-    new_asyms = [
+    for _, residue in iter_residues(st):
+        residue.entity_id = entity_id_map.get(residue.entity_id, residue.entity_id)
+    return [
         a.model_copy(update={"entity_id": entity_id_map.get(a.entity_id, a.entity_id)})
         for a in asym_units
     ]
-    new_atoms = [
-        (
-            a.model_copy(
-                update={"label_entity_id": entity_id_map.get(a.label_entity_id, a.label_entity_id)}
-            )
-            if entity_id_map.get(a.label_entity_id, a.label_entity_id) != a.label_entity_id
-            else a
-        )
-        for a in atoms
-    ]
-    return new_asyms, new_atoms
 
 
 def _remap_raw_entity_ids(

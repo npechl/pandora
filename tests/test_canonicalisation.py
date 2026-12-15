@@ -136,7 +136,9 @@ def test_apply_chain_map_updates_atoms_and_asyms():
         }
     )
 
-    new_atoms, new_asyms, _ = _apply_chain_map(atoms, asym_units, structure, {"C": "A"})
+    st = gemmi_from_atoms(atoms, "test")
+    new_asyms, _ = _apply_chain_map(st, asym_units, structure, {"C": "A"})
+    new_atoms = atoms_from_gemmi(st)
 
     assert new_atoms[0].label_asym_id == "A"
     assert new_asyms[0].id == "A"
@@ -151,19 +153,24 @@ def test_renumber_gives_each_distinct_residue_sequential_ids():
         _atom(id=2, label_seq_id=5, auth_seq_id="5", atom_id="CA"),
         _atom(id=3, label_seq_id=9, auth_seq_id="9", atom_id="N"),
     ]
-    result, mapping = _normalize_residue_numbering(
-        atoms, {}, "renumber", preserve_insertion_codes=True, record=True
+    st = gemmi_from_atoms(atoms, "test")
+    mapping = _normalize_residue_numbering(
+        st, {}, "renumber", preserve_insertion_codes=True, record=True
     )
+    result = atoms_from_gemmi(st)
 
     assert [a.label_seq_id for a in result] == [1, 1, 2]
     assert len(mapping.items) == 2
 
 
-def test_use_auth_seq_parses_digits_from_auth_seq_id():
-    atoms = [_atom(label_seq_id=1, auth_seq_id="42A")]
-    result, _ = _normalize_residue_numbering(
-        atoms, {}, "use_auth_seq", preserve_insertion_codes=False, record=False
+def test_use_auth_seq_takes_auth_number_and_drops_insertion_code():
+    # Residue 42A: auth number 42, insertion code A.
+    atoms = [_atom(label_seq_id=1, auth_seq_id="42", ins_code="A")]
+    st = gemmi_from_atoms(atoms, "test")
+    _normalize_residue_numbering(
+        st, {}, "use_auth_seq", preserve_insertion_codes=False, record=False
     )
+    result = atoms_from_gemmi(st)
 
     assert result[0].label_seq_id == 42
     assert result[0].pdbx_PDB_ins_code is None
@@ -174,18 +181,18 @@ def test_renumbering_leaves_ligands_without_seq_id():
     ligand_ids = {a.id for a in structure.atoms if a.label_seq_id is None}
     assert ligand_ids
     for strategy in ("renumber", "use_auth_seq"):
-        result, mapping = _normalize_residue_numbering(
-            structure.atoms, {}, strategy, True, record=True
-        )
+        st = structure.gemmi_structure.clone()
+        mapping = _normalize_residue_numbering(st, {}, strategy, True, record=True)
+        result = atoms_from_gemmi(st)
         assert {a.id for a in result if a.label_seq_id is None} == ligand_ids
         assert all(i.original_seq_id is not None for i in mapping.items)
 
 
 def test_preserve_drops_insertion_codes_when_not_requested():
     atoms = [_atom(ins_code="A")]
-    result, _ = _normalize_residue_numbering(
-        atoms, {}, "preserve", preserve_insertion_codes=False, record=False
-    )
+    st = gemmi_from_atoms(atoms, "test")
+    _normalize_residue_numbering(st, {}, "preserve", preserve_insertion_codes=False, record=False)
+    result = atoms_from_gemmi(st)
 
     assert result[0].pdbx_PDB_ins_code is None
 
@@ -519,9 +526,11 @@ def test_merge_equivalent_entities_by_canonical_sequence():
     ]
     rules = EntityRules(strategy="merge_equivalent_entities")
 
-    new_entities, new_asyms, new_atoms, mapping, _ = _normalize_entities(
-        entities, asym_units, atoms, rules, record=True
+    st = gemmi_from_atoms(atoms, "test")
+    new_entities, new_asyms, mapping, _ = _normalize_entities(
+        entities, asym_units, st, rules, record=True
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert len(new_entities) == 1
     assert {a.entity_id for a in new_asyms} == {new_entities[0].id}
@@ -1249,13 +1258,15 @@ def test_mse_selenium_becomes_sulfur_delta():
     se = _atom(label_comp_id="MSE", atom_id="SE").model_copy(
         update={"type_symbol": "SE", "auth_atom_id": "SE"}
     )
-    atoms, mapping = _map_modified_residues(
-        [se],
+    st = gemmi_from_atoms([se], "test")
+    mapping = _map_modified_residues(
+        st,
         [],
         ModifiedResidueRules(strategy="map_to_parent"),
         DiagnosticBundle(),
         "test",
     )
+    atoms = atoms_from_gemmi(st)
     assert atoms[0].label_comp_id == "MET"
     assert atoms[0].label_atom_id == "SD"
     assert atoms[0].auth_atom_id == "SD"
@@ -1267,13 +1278,15 @@ def test_mse_selenium_becomes_sulfur_delta():
 def test_listed_modified_residue_mapped_from_mod_residue_table():
     structure = _load("1a08")
     diagnostics = DiagnosticBundle()
-    atoms, mapping = _map_modified_residues(
-        list(structure.atoms),
+    st = structure.gemmi_structure.clone()
+    mapping = _map_modified_residues(
+        st,
         structure.raw["_pdbx_struct_mod_residue"],
         ModifiedResidueRules(strategy="map_to_parent", comp_ids=["FTY"]),
         diagnostics,
         structure.entry_id,
     )
+    atoms = atoms_from_gemmi(st)
     assert not any(a.label_comp_id == "FTY" for a in atoms)
     assert {(i.chain_id, i.seq_id, i.parent_comp_id) for i in mapping.items} == {
         ("B", 2, "TYR"),
@@ -1287,13 +1300,15 @@ def test_listed_modified_residue_mapped_from_mod_residue_table():
 def test_unmapped_modified_residue_gets_warning_not_guess():
     structure = _load("1a08")
     diagnostics = DiagnosticBundle()
-    atoms, _ = _map_modified_residues(
-        list(structure.atoms),
+    st = structure.gemmi_structure.clone()
+    _ = _map_modified_residues(
+        st,
         structure.raw["_pdbx_struct_mod_residue"],
         ModifiedResidueRules(strategy="map_to_parent", comp_ids=[]),
         diagnostics,
         structure.entry_id,
     )
+    atoms = atoms_from_gemmi(st)
     assert not any(a.label_comp_id == "FTY" for a in atoms)
     assert any(a.label_comp_id == "ACE" for a in atoms)
     unmapped = {

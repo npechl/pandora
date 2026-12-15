@@ -19,6 +19,13 @@ def iter_residues(st: gemmi.Structure) -> Iterator[tuple[gemmi.Chain, gemmi.Resi
             yield chain, residue
 
 
+def ins_code(residue: gemmi.Residue) -> str | None:
+    """residue's insertion code, or None when it has none."""
+
+    icode = residue.seqid.icode
+    return None if icode in (" ", "\x00", "") else icode
+
+
 def atom_count(st: gemmi.Structure) -> int:
     """Number of atoms in st's first model."""
 

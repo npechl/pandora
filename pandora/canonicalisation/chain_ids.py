@@ -4,13 +4,15 @@ import itertools
 import string
 from typing import Iterator
 
+import gemmi
+
+from pandora._gemmi import iter_residues
 from pandora.schemas.canonicalisation import (
     ChainIdMapping,
     ChainIdMappingItem,
 )
 from pandora.schemas.structure import (
     AsymRecord,
-    AtomSiteRecord,
     Structure,
 )
 
@@ -66,22 +68,16 @@ def _normalize_chain_ids(
 
 
 def _apply_chain_map(
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     asym_units: list[AsymRecord],
     structure: Structure,
     chain_map: dict[str, str],
-) -> tuple[list[AtomSiteRecord], list[AsymRecord], Structure]:
-    """Rewrite every chain id reference in atoms/asym_units/structure
-    through chain_map."""
+) -> tuple[list[AsymRecord], Structure]:
+    """Rewrite every label chain id in st (mutated: residue subchains only,
+    auth chain names stay), asym_units and structure through chain_map."""
 
-    new_atoms = [
-        (
-            a.model_copy(update={"label_asym_id": chain_map.get(a.label_asym_id, a.label_asym_id)})
-            if chain_map.get(a.label_asym_id, a.label_asym_id) != a.label_asym_id
-            else a
-        )
-        for a in atoms
-    ]
+    for _, residue in iter_residues(st):
+        residue.subchain = chain_map.get(residue.subchain, residue.subchain)
 
     new_asyms = [
         AsymRecord(
@@ -149,4 +145,4 @@ def _apply_chain_map(
         }
     )
 
-    return new_atoms, new_asyms, new_structure
+    return new_asyms, new_structure
