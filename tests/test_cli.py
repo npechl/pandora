@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import gemmi
 import pytest
 
 from pandora.annotations import (
@@ -245,7 +246,7 @@ def test_canonicalise_curate_convert_chain(tmp_path):
     assert not (curated_dir / "curation_provenance.json").exists()
     assert not (curated_dir / "curation_exclusions.json").exists()
 
-    exported = tmp_path / "104m.json"
+    exported = tmp_path / "104m.cif"
     main(
         [
             "structures",
@@ -254,7 +255,7 @@ def test_canonicalise_curate_convert_chain(tmp_path):
             str(exported),
         ]
     )
-    assert json.loads(exported.read_text())["entry_id"] == "104M"
+    assert gemmi.cif.read(str(exported)).sole_block().name == "104M"
 
 
 def test_structures_convert_unparsable_file_exits(tmp_path):
@@ -4012,3 +4013,18 @@ def test_canonical_output_does_not_depend_on_hash_seed(tmp_path):
         )
         outputs.append({p.name: p.read_bytes() for p in sorted(out.rglob("*.cif"))})
     assert outputs[0] == outputs[1]
+
+
+def test_convert_rejects_json_output(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "structures",
+                "convert",
+                str(FIXTURES_DIR / "04" / "104m.cif"),
+                str(tmp_path / "o.json"),
+            ]
+        )
+    assert exc.value.code == 2
+    assert "only mmCIF output" in capsys.readouterr().err
+    assert not (tmp_path / "o.json").exists()

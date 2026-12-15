@@ -13,6 +13,7 @@ from pandora.datasets import (
 from pandora.export import structure_to_mmcif
 from pandora.metadata import collect_metadata
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi
 from pandora.schemas.canonicalisation import (
     ModifiedResidueRules,
     ValidationRules,
@@ -121,7 +122,7 @@ def test_organism_filter_requires_taxonomy():
 
 def test_content_rules_strip_ligands():
     structure = _load("1ayi")
-    has_hetatm = any(a.group_PDB == "HETATM" for a in structure.atoms)
+    has_hetatm = any(a.group_PDB == "HETATM" for a in atoms_from_gemmi(structure.gemmi_structure))
     assert has_hetatm, "fixture must contain ligand atoms for this test"
 
     policy = _policy(
@@ -131,7 +132,7 @@ def test_content_rules_strip_ligands():
     curated, exclusions, _ = curate_structure(structure, None, policy)
 
     assert exclusions == []
-    assert not any(a.group_PDB == "HETATM" for a in curated.atoms)
+    assert not any(a.group_PDB == "HETATM" for a in atoms_from_gemmi(curated.gemmi_structure))
 
 
 def test_deduplicate_structures():
@@ -359,7 +360,9 @@ def test_missing_middle_drops_only_that_chain():
         _policy(quality_rules=QualityRules(max_missing_middle_fraction=0.1)),
     )
     assert _chain_codes(exclusions) == [("A", "MISSING_MIDDLE")]
-    assert {a.label_asym_id for a in curated.atoms if a.label_seq_id} == {"B"}
+    assert {
+        a.label_asym_id for a in atoms_from_gemmi(curated.gemmi_structure) if a.label_seq_id
+    } == {"B"}
     assert "A" not in {u.id for u in curated.asym_units}
     assert "A" in {u.id for u in structure.asym_units}  # input untouched
 
@@ -587,7 +590,7 @@ def test_keep_polymer_types_drops_other_polymer_chains():
     ]
     assert {u.id for u in curated.asym_units} >= {"C", "D", "E"}
     assert not {"A", "B"} & {u.id for u in curated.asym_units}
-    assert not {"A", "B"} & {a.label_asym_id for a in curated.atoms}
+    assert not {"A", "B"} & {a.label_asym_id for a in atoms_from_gemmi(curated.gemmi_structure)}
     # SEQRES survives, so completeness rules still run on kept chains.
     assert "_entity_poly_seq" in curated.raw
     assert "_entity_poly_seq" not in provenance.dropped_raw_categories

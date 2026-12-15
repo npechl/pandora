@@ -14,6 +14,10 @@ from pandora.schemas.structure import AtomSiteRecord, EntryRecord, Structure
 
 FIXTURES = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif"
 
+# This module tests the deprecated atoms view itself (test_atoms_view_warns
+# checks the warning).
+pytestmark = pytest.mark.filterwarnings("ignore:Structure.atoms is deprecated:DeprecationWarning")
+
 # altlocs, insertion codes, MSE, nucleic acid, waters and ligands
 _ROUND_TRIP = ["10mv", "1a2c", "1b6w", "11kb", "104m"]
 
@@ -131,3 +135,10 @@ def test_no_internal_atoms_readers():
             ):
                 readers.append(f"{relative}:{node.lineno}")
     assert readers == []
+
+
+def test_atoms_view_warns():
+    structure = Structure(entry_id="X", entry=EntryRecord(id="X"))
+
+    with pytest.warns(DeprecationWarning, match="use Structure.gemmi_structure"):
+        structure.atoms

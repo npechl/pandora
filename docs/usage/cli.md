@@ -89,14 +89,14 @@ pandora structures drop-contained work/curation work/uncontained --clusters clus
 
 ## structures convert {: #structures-convert }
 
-Convert one mmCIF file to mmCIF or JSON. It takes exactly one input file and writes exactly the file you name, with no folder or summary:
+Read one mmCIF file through Pandora's parser and write it back as mmCIF. It takes exactly one input file and writes exactly the file you name, with no folder or summary:
 
 ```sh
-pandora structures convert curated/structures/04/104m.cif 104m.json
-# converted -> 104m.json
+pandora structures convert curated/structures/04/104m.cif 104m.export.cif
+# converted -> 104m.export.cif
 ```
 
-The output format is inferred from the output's suffix.
+mmCIF is the only output: a `.json` output name exits with code 2 (whole-structure JSON was removed in 0.9.0).
 
 ## annotations contacts and ligand-contacts {: #annotations-contacts }
 

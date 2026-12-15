@@ -180,7 +180,9 @@ def test_use_auth_seq_takes_auth_number_and_drops_insertion_code():
 
 def test_renumbering_leaves_ligands_without_seq_id():
     structure = _load("10tm")  # CLR ligands have no label_seq_id
-    ligand_ids = {a.id for a in structure.atoms if a.label_seq_id is None}
+    ligand_ids = {
+        a.id for a in atoms_from_gemmi(structure.gemmi_structure) if a.label_seq_id is None
+    }
     assert ligand_ids
     for strategy in ("renumber", "use_auth_seq"):
         st = structure.gemmi_structure.clone()
@@ -454,8 +456,12 @@ def test_canonicalise_structure_drops_asyms_and_entities_without_atoms(entry_id,
     canonical, _, _ = canonicalise_structure(structure, policy)
 
     assert len(canonical.entities) < len(structure.entities)
-    assert {u.id for u in canonical.asym_units} == {a.label_asym_id for a in canonical.atoms}
-    assert {e.id for e in canonical.entities} == {a.label_entity_id for a in canonical.atoms}
+    assert {u.id for u in canonical.asym_units} == {
+        a.label_asym_id for a in atoms_from_gemmi(canonical.gemmi_structure)
+    }
+    assert {e.id for e in canonical.entities} == {
+        a.label_entity_id for a in atoms_from_gemmi(canonical.gemmi_structure)
+    }
 
 
 # validation --------------------------------------------------------------
@@ -588,7 +594,7 @@ def testfilter_ligands_drops_waters_when_keep_waters_false():
         atoms=atoms,
     )
     filtered = filter_ligands(structure, rules, diagnostics)
-    new_atoms, new_asyms = filtered.atoms, filtered.asym_units
+    new_atoms, new_asyms = atoms_from_gemmi(filtered.gemmi_structure), filtered.asym_units
 
     assert {a.label_asym_id for a in new_atoms} == {"A"}
     assert {a.id for a in new_asyms} == {"A"}
@@ -624,7 +630,7 @@ def testfilter_ligands_annotate_only_removes_but_records_diagnostic():
         asym_units=asym_units,
         atoms=atoms,
     )
-    new_atoms = filter_ligands(structure, rules, diagnostics).atoms
+    new_atoms = atoms_from_gemmi(filter_ligands(structure, rules, diagnostics).gemmi_structure)
 
     assert {a.label_asym_id for a in new_atoms} == {"A"}
     assert diagnostics.warnings[0].code == "LIGAND_ANNOTATED_ONLY"
@@ -1147,7 +1153,7 @@ def test_canonicalise_structure_raises_on_unresolved_validation_failure():
         a.model_copy(update={"label_seq_id": 1, "label_comp_id": "ALA"})
         if i % 2 == 0
         else a.model_copy(update={"label_seq_id": 1, "label_comp_id": "GLY"})
-        for i, a in enumerate(structure.atoms[:4])
+        for i, a in enumerate(atoms_from_gemmi(structure.gemmi_structure)[:4])
     ]
     structure = structure.model_copy(
         update={"gemmi_structure": gemmi_from_atoms(colliding_atoms, structure.entry_id)}
@@ -1196,7 +1202,9 @@ def test_use_auth_chain_id_keeps_ligand_and_water_asym_units_distinct():
     assert asym_ids[0] == "A"
     assert asym_ids[1] == "A-2"
     assert not any("_" in asym_id for asym_id in asym_ids)  # item IDs split on _
-    assert len(canonical.atoms) == len(structure.atoms)
+    assert len(atoms_from_gemmi(canonical.gemmi_structure)) == len(
+        atoms_from_gemmi(structure.gemmi_structure)
+    )
 
 
 def test_filter_ligands_does_not_treat_phosphate_ligand_as_ion():
@@ -1209,7 +1217,7 @@ def test_filter_ligands_does_not_treat_phosphate_ligand_as_ion():
         keep_nonpolymer_ligands=True,
     )
 
-    atoms = filter_ligands(structure, rules, DiagnosticBundle()).atoms
+    atoms = atoms_from_gemmi(filter_ligands(structure, rules, DiagnosticBundle()).gemmi_structure)
 
     het_comp_ids = {a.label_comp_id for a in atoms if a.group_PDB == "HETATM"}
     assert het_comp_ids == {"2GP"}
@@ -1229,7 +1237,7 @@ def test_drop_partial_residue_keeps_complete_nucleotides():
     canonical, _, _ = canonicalise_structure(structure, policy)
 
     def n_dna_atoms(s):
-        return sum(a.label_entity_id in dna_entities for a in s.atoms)
+        return sum(a.label_entity_id in dna_entities for a in atoms_from_gemmi(s.gemmi_structure))
 
     assert n_dna_atoms(structure) > 0
     assert n_dna_atoms(canonical) == n_dna_atoms(structure)
@@ -1249,14 +1257,18 @@ def test_renumber_does_not_hide_sequence_gaps():
 
     canonical, _, _ = canonicalise_structure(structure, policy)
 
-    polymer_chains = {a.label_asym_id for a in canonical.atoms if a.group_PDB == "ATOM"}
+    polymer_chains = {
+        a.label_asym_id
+        for a in atoms_from_gemmi(canonical.gemmi_structure)
+        if a.group_PDB == "ATOM"
+    }
     assert polymer_chains == {"A", "C"}
 
 
 def test_modified_residues_preserved_by_default():
     structure = _load("1b6w")
     canonical, mappings, _ = canonicalise_structure(structure, _lenient_policy())
-    assert any(a.label_comp_id == "MSE" for a in canonical.atoms)
+    assert any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(canonical.gemmi_structure))
     assert mappings.modified_residue_mapping.items == []
 
 
@@ -1265,8 +1277,12 @@ def test_mse_mapped_to_met():
     policy = _lenient_policy(modified_residue_rules=ModifiedResidueRules(strategy="map_to_parent"))
     canonical, mappings, provenance = canonicalise_structure(structure, policy)
 
-    assert not any(a.label_comp_id == "MSE" for a in canonical.atoms)
-    residue_35 = [a for a in canonical.atoms if a.label_asym_id == "A" and a.label_seq_id == 35]
+    assert not any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(canonical.gemmi_structure))
+    residue_35 = [
+        a
+        for a in atoms_from_gemmi(canonical.gemmi_structure)
+        if a.label_asym_id == "A" and a.label_seq_id == 35
+    ]
     assert residue_35
     assert all(a.label_comp_id == "MET" and a.auth_comp_id == "MET" for a in residue_35)
     assert {
@@ -1275,7 +1291,7 @@ def test_mse_mapped_to_met():
     } == {("A", 1, "MSE", "MET"), ("A", 35, "MSE", "MET")}
     assert "modified_residues:map_to_parent" in provenance.transforms
     # input untouched
-    assert any(a.label_comp_id == "MSE" for a in structure.atoms)
+    assert any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(structure.gemmi_structure))
 
 
 def test_mse_selenium_becomes_sulfur_delta():
@@ -1351,7 +1367,9 @@ def test_assembly_expansion_keeps_only_assembly_chains():
     source_chains = {u.id.split("-")[0] for u in canonical.asym_units}
     assert source_chains == {"A", "B", "C", "D"}
     assert len(canonical.asym_units) == 12
-    assert {a.label_asym_id for a in canonical.atoms} == {u.id for u in canonical.asym_units}
+    assert {a.label_asym_id for a in atoms_from_gemmi(canonical.gemmi_structure)} == {
+        u.id for u in canonical.asym_units
+    }
     assert canonical.assemblies[0].oligomeric_count == 12
 
 
@@ -1466,7 +1484,10 @@ def test_residue_mapping_records_chain_ids_before_and_after_remap():
     assert ("C", "B") in chain_pairs
     # Each entry must name a residue that exists under its original chain
     # (C has 282 residues, B only 5, so a swapped chain id can't pass).
-    original_residues = {(a.label_asym_id, a.label_seq_id, a.auth_seq_id) for a in structure.atoms}
+    original_residues = {
+        (a.label_asym_id, a.label_seq_id, a.auth_seq_id)
+        for a in atoms_from_gemmi(structure.gemmi_structure)
+    }
     for item in mappings.residue_number_mapping.items:
         assert (item.original_chain_id, item.canonical_chain_id) in chain_pairs
         assert (
@@ -1631,7 +1652,7 @@ def test_estimate_atom_count_expands_assembly():
     assert estimate_atom_count(path, policy) == 1714
     parsed, _, _ = mmcif_to_structure(str(path))
     canon, _, _ = canonicalise_structure(parsed, policy)
-    assert estimate_atom_count(path, policy) == len(canon.atoms)
+    assert estimate_atom_count(path, policy) == len(atoms_from_gemmi(canon.gemmi_structure))
 
 
 def test_estimate_atom_count_sixty_operators():
@@ -1677,7 +1698,7 @@ def test_estimate_atom_count_split_subchain(tmp_path):
     policy = _size_policy("standardize_biological_assembly")
     parsed, _, _ = mmcif_to_structure(str(path))
     canon, _, _ = canonicalise_structure(parsed, policy)
-    assert len(canon.atoms) == 1714
+    assert len(atoms_from_gemmi(canon.gemmi_structure)) == 1714
     assert estimate_atom_count(path, policy) == 1714
 
 

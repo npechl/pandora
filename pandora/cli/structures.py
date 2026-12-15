@@ -48,7 +48,7 @@ from pandora.datasets import (
     dataset_chain_records,
     find_contained,
 )
-from pandora.export import read_records, structure_to_mmcif, write_json
+from pandora.export import read_records, structure_to_mmcif
 from pandora.ingestion import mirror_path
 from pandora.metadata import collect_metadata
 from pandora.parsing import mmcif_to_structure
@@ -461,17 +461,21 @@ def _cmd_drop_contained(args: argparse.Namespace) -> None:
 
 
 def _cmd_convert(args: argparse.Namespace) -> None:
-    """Handle `structures convert`: write one mmCIF file as mmCIF or
-    JSON, by the output's suffix."""
+    """Handle `structures convert`: read one mmCIF file through Pandora and
+    write it back as mmCIF."""
 
+    output = Path(args.output)
+    if output.suffix == ".json":
+        print(
+            "structures convert: only mmCIF output is supported (whole-structure "
+            "JSON was removed in 0.9.0)",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     structure, _, status = mmcif_to_structure(args.input)
     if structure is None:
         raise SystemExit(f"structures convert: failed to parse {args.input}: {status}")
-    output = Path(args.output)
-    if output.suffix == ".json":
-        write_json(structure, output)
-    else:
-        structure_to_mmcif(structure, output)
+    structure_to_mmcif(structure, output)
     print(f"converted -> {output}")
 
 
@@ -559,8 +563,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     p = commands.add_parser(
         "convert",
-        help="Convert one mmCIF file to mmCIF or JSON, by the output's suffix.",
+        help="Read one mmCIF file through Pandora and write it back as mmCIF.",
     )
     p.add_argument("input", help="mmCIF file to read")
-    p.add_argument("output", help="file to write (.json for JSON)")
+    p.add_argument("output", help="mmCIF file to write")
     p.set_defaults(func=_cmd_convert)

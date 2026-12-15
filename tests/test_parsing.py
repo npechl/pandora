@@ -5,6 +5,7 @@ import pytest
 
 from pandora.datasets import extract_chain_records
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi
 
 MMCIF_PATH = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "04" / "104m.cif"
 
@@ -16,7 +17,7 @@ def test_parses_core_fields_against_gemmi():
     assert not diag.errors and not diag.warnings
     assert structure.entry_id == "104M"
     expected = gemmi.read_structure(str(MMCIF_PATH))[0].count_atom_sites()
-    assert len(structure.atoms) == expected
+    assert len(atoms_from_gemmi(structure.gemmi_structure)) == expected
     assert [(e.id, e.type) for e in structure.entities] == [
         ("1", "polymer"),
         ("2", "non-polymer"),
@@ -97,15 +98,15 @@ def test_parser_reads_file_once(monkeypatch):
     monkeypatch.setattr(gemmi, "read_structure", _no_second_read)
     structure, _, status = mmcif_to_structure(str(MMCIF_PATH))
     assert status == "success"
-    assert structure.atoms
+    assert atoms_from_gemmi(structure.gemmi_structure)
 
 
 def test_multi_model_keeps_selected_model_only():
     path = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "a7" / "1a7f.cif"
     structure, _, _ = mmcif_to_structure(str(path), model_num=2)
     assert len(structure.gemmi_structure) == 1
-    assert structure.atoms
-    assert {a.pdbx_PDB_model_num for a in structure.atoms} == {2}
+    assert atoms_from_gemmi(structure.gemmi_structure)
+    assert {a.pdbx_PDB_model_num for a in atoms_from_gemmi(structure.gemmi_structure)} == {2}
 
 
 def test_gemmi_structure_takes_entity_ids_from_residues_only():

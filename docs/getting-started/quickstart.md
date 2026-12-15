@@ -19,7 +19,7 @@ from pandora.parsing import mmcif_to_structure
 mmcif_dir = Path("datasets/dev/mmcif")
 structure, diagnostics, status = mmcif_to_structure(str(mmcif_dir / "04" / "104m.cif"))
 
-print(status, len(structure.atoms))
+print(status, structure.gemmi_structure[0].count_atom_sites())
 # success 1450
 ```
 

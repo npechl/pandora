@@ -2,7 +2,7 @@
 
 `pandora.annotations` computes derived structural summaries — nothing
 here is source-backed like [Metadata](metadata.md); every function
-recomputes its result from `Structure.atoms`/`entities` each call. See
+recomputes its result from the structure's atoms (`gemmi_structure`) and entities each call. See
 [Functions](../reference/functions.md#pandora.annotations) for full
 signatures.
 

@@ -22,7 +22,7 @@ from pandora.parsing import mmcif_to_structure
 structure, diagnostics, status = mmcif_to_structure("datasets/dev/mmcif/04/104m.cif")
 print(
     status,
-    len(structure.atoms),
+    structure.gemmi_structure[0].count_atom_sites(),
     "atoms,",
     len(diagnostics.warnings),
     "warnings",
@@ -53,13 +53,13 @@ result reparses cleanly:
     from pandora.schemas.canonicalisation import canonicalisationPolicy
 
     policy = canonicalisationPolicy(policy_id="p", policy_name="p", policy_version="1.0.0")
-    canonical, _, _ = canonicalise_structure(structure, policy)
+    canonical, mappings, _ = canonicalise_structure(structure, policy)
 
     output_dir = Path("./datasets/output/export/")
     mmcif_path = structure_to_mmcif(canonical, output_dir / "104m.canonical.cif")
 
     reparsed, _, reparse_status = mmcif_to_structure(str(mmcif_path))
-    print(reparse_status, len(reparsed.atoms), "atoms")
+    print(reparse_status, reparsed.gemmi_structure[0].count_atom_sites(), "atoms")
     # success 1450 atoms
     ```
 
@@ -67,45 +67,28 @@ result reparses cleanly:
 
     ```bash
     pandora structures convert canonical/structures/04/104m.cif 104m.export.cif
-    # exported -> 104m.export.cif
+    # converted -> 104m.export.cif
     ```
 
-    The output format is inferred from `--output`'s suffix — `.cif`
-    (or anything but `.json`) calls `structure_to_mmcif()`.
+    It always writes mmCIF, with `structure_to_mmcif()`.
 
 ## Write any model to JSON
 
-`write_json()` writes a single Pydantic model — a `Structure`,
-provenance record, `AnnotationLayer`, anything in `pandora/schemas/` —
-as pretty-printed JSON.
+`write_json()` writes a single Pydantic model (canonical mappings, a provenance record, an `AnnotationLayer`, anything in `pandora/schemas/` except a whole `Structure`) as pretty-printed JSON. A `Structure` raises `TypeError`: its atoms live in `gemmi_structure`, which only mmCIF carries, so write it with `structure_to_mmcif()`. No CLI command wraps `write_json()`.
 
-=== "`library`"
+```python
+from pandora.export import write_json
 
-    ```python
-    from pandora.export import write_json
-
-    json_path = write_json(canonical, output_dir / "104m.json")
-    print(json_path)
-    # datasets/output/export/104m.json
-    ```
-
-=== "`cli`"
-
-    ```bash
-    pandora structures convert canonical/structures/04/104m.cif 104m.json
-    # exported -> 104m.json
-    ```
-
-    `pandora structures convert` only ever writes the parsed `Structure` itself as
-    JSON this way — for provenance records, `AnnotationLayer`s, or
-    anything else `write_json()` accepts, use the library form.
+json_path = write_json(mappings, output_dir / "104m.mappings.json")
+print(json_path)
+# datasets/output/export/104m.mappings.json
+```
 
 ## Write a list of records
 
 `write_records()` writes a list of record models — `ChainRecord`,
 `ResidueRecord`, `InterfaceRecord` from [Datasets](datasets.md) — and
-dispatches on the output path's suffix. `pandora structures convert` only handles a
-single `Structure`, so there's no CLI equivalent for record lists:
+dispatches on the output path's suffix. No CLI command writes record lists:
 
 ```python
 from pandora.datasets import extract_chain_records

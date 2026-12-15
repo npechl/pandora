@@ -13,7 +13,7 @@ from pandora.export import (
     write_records,
 )
 from pandora.parsing import mmcif_to_structure
-from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AssemblyRules,
     ChainCopyRecord,
@@ -42,7 +42,9 @@ def test_structure_to_mmcif_round_trips_core_fields(tmp_path):
 
     assert status in ("success", "warning")
     assert reparsed.entry_id == structure.entry_id
-    assert len(reparsed.atoms) == len(structure.atoms)
+    assert len(atoms_from_gemmi(reparsed.gemmi_structure)) == len(
+        atoms_from_gemmi(structure.gemmi_structure)
+    )
     assert {e.id for e in reparsed.entities} == {e.id for e in structure.entities}
     assert len(reparsed.assemblies) == len(structure.assemblies)
 
@@ -60,15 +62,17 @@ def test_structure_to_mmcif_keeps_real_struct_conn(tmp_path):
 
 def test_export_chain_mmcif_keeps_only_that_chain(tmp_path):
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    all_chain_ids = {a.label_asym_id for a in structure.atoms}
+    all_chain_ids = {a.label_asym_id for a in atoms_from_gemmi(structure.gemmi_structure)}
     assert "B" in all_chain_ids and len(all_chain_ids) > 1
 
     out_path = export_chain_mmcif(structure, "B", tmp_path / "1ayi_B.cif")
     reparsed, _, status = mmcif_to_structure(str(out_path))
 
     assert status in ("success", "warning")
-    assert {a.label_asym_id for a in reparsed.atoms} == {"B"}
-    assert len(reparsed.atoms) == sum(1 for a in structure.atoms if a.label_asym_id == "B")
+    assert {a.label_asym_id for a in atoms_from_gemmi(reparsed.gemmi_structure)} == {"B"}
+    assert len(atoms_from_gemmi(reparsed.gemmi_structure)) == sum(
+        1 for a in atoms_from_gemmi(structure.gemmi_structure) if a.label_asym_id == "B"
+    )
 
 
 def test_write_json_round_trips(tmp_path):
@@ -322,7 +326,7 @@ def test_atom_site_written_from_gemmi_matches_records(tmp_path, entry):
     table = gemmi.cif.read(str(path)).sole_block().find_mmcif_category("_atom_site.")
     tags = [t.removeprefix("_atom_site.") for t in table.tags]
     assert set(_ATOM_SITE_FIELDS) <= set(tags)
-    atoms = structure.atoms
+    atoms = atoms_from_gemmi(structure.gemmi_structure)
     assert len(table) == len(atoms)
     # gemmi numbers atoms 1..n (unique, unlike copied assembly chains'
     # source ids) and writes element symbols in upper case, as the PDB does.
@@ -365,3 +369,11 @@ def test_anisotropic_adps_come_only_from_raw(tmp_path):
 
     block = gemmi.cif.read(str(path)).sole_block()
     assert not block.find_mmcif_category("_atom_site_anisotrop.")
+
+
+def test_write_json_refuses_a_structure(tmp_path):
+    structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
+
+    with pytest.raises(TypeError, match="structure_to_mmcif"):
+        write_json(structure, tmp_path / "s.json")
+    assert not (tmp_path / "s.json").exists()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any, Literal
 
 import gemmi
@@ -401,10 +402,19 @@ class Structure(BaseModel):
     @property
     def atoms(self) -> list[AtomSiteRecord]:
         """Every atom as an `AtomSiteRecord`, built from `gemmi_structure`
-        on first access (O(atoms)); prefer walking `gemmi_structure`.
-        Returns a new list each time."""
+        on first access (O(atoms)). Returns a new list each time.
+
+        Deprecated: walk `gemmi_structure` instead. This view will be
+        removed.
+        """
 
         from pandora.schemas._gemmi_atoms import atoms_from_gemmi
+
+        warnings.warn(
+            "Structure.atoms is deprecated and will be removed; use Structure.gemmi_structure",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
         cache = self._atoms_cache
         if cache is None or cache[0] is not self.gemmi_structure:

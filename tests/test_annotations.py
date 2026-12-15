@@ -24,7 +24,7 @@ from pandora.annotations.filters import (
 from pandora.annotations.layers import check_layer_columns, resolve_layer_rows
 from pandora.datasets import extract_interface_records
 from pandora.parsing import mmcif_to_structure
-from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.annotation import (
     LayerDescription,
     LayerRow,
@@ -102,7 +102,11 @@ def _reference_pairs(structure, cutoff, keep=lambda atom: True):
 
     chains = sorted(polymer_asym_ids(structure))
     by_chain = {
-        chain: [a for a in structure.atoms if a.label_asym_id == chain and keep(a)]
+        chain: [
+            a
+            for a in atoms_from_gemmi(structure.gemmi_structure)
+            if a.label_asym_id == chain and keep(a)
+        ]
         for chain in chains
     }
     result = {}
@@ -685,7 +689,10 @@ def test_resolve_unmatched_reasons(row, reason):
 
 def test_resolve_ambiguous_author_id():
     # strip insertion codes, as preserve_insertion_codes=False does (#125)
-    atoms = [a.model_copy(update={"pdbx_PDB_ins_code": None}) for a in _1A2C.atoms]
+    atoms = [
+        a.model_copy(update={"pdbx_PDB_ins_code": None})
+        for a in atoms_from_gemmi(_1A2C.gemmi_structure)
+    ]
     s = _1A2C.model_copy(update={"gemmi_structure": gemmi_from_atoms(atoms, "1A2C")})
     _, u = resolve_layer_rows(
         [
