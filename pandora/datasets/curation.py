@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pandora._gemmi import atom_count, iter_residues, remove_subchains
 from pandora._util import now_iso
 from pandora.annotations.entry import polymer_asym_ids
 from pandora.canonicalisation import filter_ligands
@@ -101,9 +102,9 @@ def _check_composition(structure: Structure, rules: QualityRules) -> ExclusionRe
         allowed = STANDARD_RESIDUES | set(rules.allowed_nonstandard_residues)
         found = sorted(
             {
-                a.label_comp_id
-                for a in structure.atoms
-                if a.label_seq_id is not None and a.label_comp_id not in allowed
+                residue.name
+                for _, residue in iter_residues(structure.gemmi_structure)
+                if residue.label_seq is not None and residue.name not in allowed and len(residue)
             }
         )
         if found:
@@ -112,11 +113,12 @@ def _check_composition(structure: Structure, rules: QualityRules) -> ExclusionRe
                 reason_code="NONSTANDARD_RESIDUE",
                 message=f"non-standard polymer residues {found}",
             )
-    if rules.max_atoms is not None and len(structure.atoms) > rules.max_atoms:
+    n_atoms = atom_count(structure.gemmi_structure)
+    if rules.max_atoms is not None and n_atoms > rules.max_atoms:
         return ExclusionRecord(
             entry_id=structure.entry_id,
             reason_code="TOO_MANY_ATOMS",
-            message=f"{len(structure.atoms)} atoms exceed max_atoms={rules.max_atoms}",
+            message=f"{n_atoms} atoms exceed max_atoms={rules.max_atoms}",
         )
     return None
 
@@ -252,9 +254,11 @@ def _drop_chains(structure: Structure, chain_ids: set[str]) -> Structure:
     """Copy of structure without chain_ids' atoms, asym units and the
     references to them."""
 
+    st = structure.gemmi_structure.clone()
+    remove_subchains(st, chain_ids)
     dropped = structure.model_copy(
         update={
-            "atoms": [a for a in structure.atoms if a.label_asym_id not in chain_ids],
+            "gemmi_structure": st,
             "asym_units": [u for u in structure.asym_units if u.id not in chain_ids],
         }
     )
@@ -266,7 +270,9 @@ def _drop_stale_references(original: Structure, filtered: Structure) -> Structur
     lists and entities that refer to chains or residues original had and
     filtered lost (else its mmCIF export won't re-parse)."""
 
-    raw, _ = _drop_stale_raw_categories(filtered.raw, original.atoms, filtered.atoms)
+    raw, _ = _drop_stale_raw_categories(
+        filtered.raw, original.gemmi_structure, filtered.gemmi_structure
+    )
     return _drop_stale_chain_references(filtered.model_copy(update={"raw": raw}))
 
 
@@ -348,17 +354,8 @@ def _apply_content_rules(structure: Structure, rules: ContentRules) -> Structure
         keep_ions=rules.keep_ions,
         keep_nonpolymer_ligands=rules.keep_ligands,
     )
-    atoms, asym_units = filter_ligands(
-        list(structure.atoms),
-        list(structure.asym_units),
-        structure.entities,
-        ligand_rules,
-        DiagnosticBundle(),
-        structure.entry_id,
-    )
     return _drop_stale_references(
-        structure,
-        structure.model_copy(update={"atoms": atoms, "asym_units": asym_units}),
+        structure, filter_ligands(structure, ligand_rules, DiagnosticBundle())
     )
 
 
@@ -470,7 +467,7 @@ def curate_structure(
         return None, [*records, exclusion], provenance
 
     curated = _apply_content_rules(structure, policy.content_rules)
-    if not curated.atoms:
+    if atom_count(curated.gemmi_structure) == 0:
         return (
             None,
             [

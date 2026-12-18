@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 from typing import TypeVar
 
+import gemmi
+
+from pandora._gemmi import iter_residues, remove_residues
 from pandora.schemas.canonicalisation import (
     AssemblyChainCopy,
     AssemblyMapping,
@@ -11,7 +16,6 @@ from pandora.schemas.common import Diagnostic, DiagnosticBundle
 from pandora.schemas.structure import (
     AssemblyRecord,
     AsymRecord,
-    AtomSiteRecord,
     ConfRecord,
     ConnRecord,
     SheetStrandRecord,
@@ -40,16 +44,31 @@ def _is_identity_transform(matrix: list[list[float]] | None, vector: list[float]
     return True
 
 
-def _apply_transform(
-    matrix: list[list[float]], vector: list[float], x: float, y: float, z: float
-) -> tuple[float, float, float]:
-    """Apply a 3x3 rotation + translation to one coordinate."""
+def _subchain_templates(st: gemmi.Structure) -> dict[str, gemmi.Chain]:
+    """One chain per subchain holding copies of its residues, in file order."""
 
-    return (
-        matrix[0][0] * x + matrix[0][1] * y + matrix[0][2] * z + vector[0],
-        matrix[1][0] * x + matrix[1][1] * y + matrix[1][2] * z + vector[1],
-        matrix[2][0] * x + matrix[2][1] * y + matrix[2][2] * z + vector[2],
-    )
+    templates: dict[str, gemmi.Chain] = {}
+    for _, residue in iter_residues(st):
+        chain = templates.get(residue.subchain)
+        if chain is None:
+            chain = templates[residue.subchain] = gemmi.Chain(residue.subchain)
+        chain.add_residue(residue)
+    return templates
+
+
+def _transformed_copy(
+    template: gemmi.Chain, new_id: str, matrix: list[list[float]], vector: list[float]
+) -> gemmi.Chain:
+    """A copy of template named new_id (auth and label), moved by matrix + vector."""
+
+    holder = gemmi.Model(1)
+    holder.add_chain(template)
+    chain = holder[0]
+    chain.name = new_id
+    for residue in chain:
+        residue.subchain = new_id
+    holder.transform_pos_and_adp(gemmi.Transform(gemmi.Mat33(matrix), gemmi.Vec3(*vector)))
+    return chain
 
 
 def _expand_connections(
@@ -69,7 +88,8 @@ def _expand_connections(
     left as-is (not duplicated).
     """
 
-    operator_ids = {op_id for _, op_id in copy_by_source_and_op}
+    # In first-copy order: a set would follow the per-process string hash.
+    operator_ids = list(dict.fromkeys(op_id for _, op_id in copy_by_source_and_op))
     expanded: list[ConnRecord] = []
     for conn in connections:
         for op_id in operator_ids:
@@ -108,7 +128,8 @@ def _expand_span_records(
     copied into new assembly chains, same operator-matching rule as
     `_expand_connections`."""
 
-    operator_ids = {op_id for _, op_id in copy_by_source_and_op}
+    # In first-copy order: a set would follow the per-process string hash.
+    operator_ids = list(dict.fromkeys(op_id for _, op_id in copy_by_source_and_op))
     expanded: list[_SpanRecordT] = []
     for rec in records:
         for op_id in operator_ids:
@@ -209,31 +230,29 @@ def _select_biological_assembly(
 
 def _expand_biological_assembly(
     selected: AssemblyRecord,
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     asym_units: list[AsymRecord],
     connections: list[ConnRecord],
     secondary_structure: SSRecord,
     record: bool,
 ) -> tuple[
     AssemblyRecord,
-    list[AtomSiteRecord],
     list[AsymRecord],
     list[ConnRecord],
     SSRecord,
     list[AssemblyChainCopy],
 ]:
-    """Replace the asymmetric unit with `selected`'s chains: each listed
-    chain under each listed operator, keeping the original chain only
-    under an identity operator. Connections and secondary structure follow
-    the chains that remain."""
+    """Replace the asymmetric unit in st (mutated) with `selected`'s chains:
+    each listed chain under each listed operator, keeping the original
+    chain only under an identity operator. Copies go after the kept
+    chains. Connections and secondary structure follow the chains that
+    remain."""
 
-    atoms_by_chain: dict[str, list[AtomSiteRecord]] = {}
-    for atom in atoms:
-        atoms_by_chain.setdefault(atom.label_asym_id, []).append(atom)
+    templates = _subchain_templates(st)
     asym_by_id = {asym.id: asym for asym in asym_units}
     operators_by_id = {op.id: op for op in selected.operators}
 
-    new_atoms: list[AtomSiteRecord] = []
+    new_chains: list[gemmi.Chain] = []
     new_asym_units: list[AsymRecord] = []
     existing_chain_ids = {asym.id for asym in asym_units}
     seen_identity_chains: set[str] = set()
@@ -242,7 +261,7 @@ def _expand_biological_assembly(
     for gen in selected.generators:
         oper_ids = [op_id for op_id in gen.oper_expression.split(",") if op_id]
         for source_chain in gen.asym_id_list:
-            if source_chain not in atoms_by_chain:
+            if source_chain not in templates:
                 continue
             for oper_id in oper_ids:
                 op = operators_by_id.get(oper_id)
@@ -260,21 +279,9 @@ def _expand_biological_assembly(
                     new_id = f"{new_id}-"
                 existing_chain_ids.add(new_id)
 
-                for atom in atoms_by_chain[source_chain]:
-                    x, y, z = _apply_transform(
-                        matrix, vector, atom.Cartn_x, atom.Cartn_y, atom.Cartn_z
-                    )
-                    new_atoms.append(
-                        atom.model_copy(
-                            update={
-                                "label_asym_id": new_id,
-                                "auth_asym_id": new_id,
-                                "Cartn_x": x,
-                                "Cartn_y": y,
-                                "Cartn_z": z,
-                            }
-                        )
-                    )
+                new_chains.append(
+                    _transformed_copy(templates[source_chain], new_id, matrix, vector)
+                )
 
                 source_asym = asym_by_id.get(source_chain)
                 new_asym_units.append(
@@ -295,7 +302,9 @@ def _expand_biological_assembly(
 
     # The deposited oligomeric_count already counts the whole assembly.
     kept = seen_identity_chains
-    all_atoms = [a for a in atoms if a.label_asym_id in kept] + new_atoms
+    remove_residues(st, lambda chain, residue: residue.subchain not in kept)
+    for chain in new_chains:
+        st[0].add_chain(chain)
     all_asym_units = [a for a in asym_units if a.id in kept] + new_asym_units
     materialized = selected.model_copy(update={"generators": [], "operators": []})
 
@@ -315,7 +324,6 @@ def _expand_biological_assembly(
     reported_chain_copies = chain_copies if record else []
     return (
         materialized,
-        all_atoms,
         all_asym_units,
         all_connections,
         all_secondary_structure,
@@ -325,7 +333,7 @@ def _expand_biological_assembly(
 
 def _normalize_assemblies(
     assemblies: list[AssemblyRecord],
-    atoms: list[AtomSiteRecord],
+    st: gemmi.Structure,
     asym_units: list[AsymRecord],
     connections: list[ConnRecord],
     secondary_structure: SSRecord,
@@ -336,14 +344,13 @@ def _normalize_assemblies(
     entry_id: str,
 ) -> tuple[
     list[AssemblyRecord],
-    list[AtomSiteRecord],
     list[AsymRecord],
     list[ConnRecord],
     SSRecord,
     AssemblyMapping,
 ]:
     """Apply the assembly selection/standardization/id strategy, per
-    assembly_rules."""
+    assembly_rules; an expanded assembly is written into st (mutated)."""
 
     mapping = AssemblyMapping()
     result = list(assemblies)
@@ -362,14 +369,13 @@ def _normalize_assemblies(
         if selected is not None:
             (
                 materialized,
-                atoms,
                 asym_units,
                 connections,
                 secondary_structure,
                 chain_copies,
             ) = _expand_biological_assembly(
                 selected,
-                atoms,
+                st,
                 asym_units,
                 connections,
                 secondary_structure,
@@ -390,7 +396,6 @@ def _normalize_assemblies(
                 )
         return (
             result,
-            atoms,
             asym_units,
             connections,
             secondary_structure,
@@ -413,7 +418,6 @@ def _normalize_assemblies(
 
     return (
         new_result,
-        atoms,
         asym_units,
         connections,
         secondary_structure,

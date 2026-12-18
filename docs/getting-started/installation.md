@@ -43,7 +43,7 @@ pip install -e ".[similarity,export]"
 pip install -e ".[dev]"
 ```
 
-The base install includes `pydantic`, `pyyaml`, and `gemmi` — enough to **parse mmCIF files you already have, canonicalise them, collect metadata, and run annotations**. Everything else below is an add-on for one specific capability.
+The base install includes `pydantic`, `pyyaml`, and `gemmi` (0.7 or later; a `Structure` keeps its atoms in a `gemmi.Structure`) — enough to **parse mmCIF files you already have, canonicalise them, collect metadata, and run annotations**. Everything else below is an add-on for one specific capability.
 
 ## Check the install
 

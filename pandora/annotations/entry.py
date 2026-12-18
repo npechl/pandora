@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from collections import defaultdict
-from itertools import combinations
+from collections.abc import Callable, Collection, Mapping
 from typing import Any, get_args
 
+import gemmi
+
+from pandora._gemmi import clear_altlocs, ins_code, iter_residues
 from pandora.canonicalisation.missing_data import (
     _PROTEIN_BACKBONE,
     _backbone_by_entity,
@@ -12,11 +14,17 @@ from pandora.schemas.annotation import (
     ContactAtomSet,
     ResidueContactRow,
 )
-from pandora.schemas.structure import AtomSiteRecord, Structure
+from pandora.schemas.structure import Structure
 
 WATER_COMP_IDS = frozenset({"HOH", "WAT", "DOD"})
-HYDROGEN_ELEMENTS = frozenset({"H", "D"})
 CONTACT_ATOM_SETS = frozenset(get_args(ContactAtomSet))
+# Atoms that aren't hydrogen or deuterium (gemmi selection syntax).
+_HEAVY = gemmi.Selection("[!H,D]")
+# A residue's identity in a contact: (label_asym_id, label_seq_id,
+# auth_seq_id, insertion code or "").
+_ResidueKey = tuple[str, int | None, str, str]
+# Side fields of a residue: (comp_id, auth chain).
+_SideInfo = tuple[str, str]
 
 
 def annotate_ligand_contacts(
@@ -45,41 +53,29 @@ def annotate_ligand_contacts(
     """
 
     polymers = polymer_asym_ids(structure)
-    polymer_atoms = [atom for atom in structure.atoms if atom.label_asym_id in polymers]
-    ligand_atoms = [
-        atom
-        for atom in structure.atoms
-        if atom.label_asym_id not in polymers
-        and (include_waters or atom.label_comp_id.upper() not in WATER_COMP_IDS)
-    ]
 
-    cutoff_sq = distance_cutoff * distance_cutoff
-    cell_size = _cell_size(distance_cutoff)
-    polymer_grid = _spatial_grid(polymer_atoms, distance_cutoff)
-    nearest: dict[tuple[tuple, tuple], float] = {}
-    atoms_of: dict[tuple, AtomSiteRecord] = {}
-    for ligand_atom in ligand_atoms:
-        ligand_key = _residue_key(ligand_atom)
-        atoms_of.setdefault(ligand_key, ligand_atom)
-        cell = _cell_key(ligand_atom, cell_size)
-        for polymer_atom in _neighbor_atoms(polymer_grid, cell):
-            dist_sq = _squared_distance(ligand_atom, polymer_atom)
-            if dist_sq > cutoff_sq:
-                continue
-            polymer_key = _residue_key(polymer_atom)
-            atoms_of.setdefault(polymer_key, polymer_atom)
-            key = (ligand_key, polymer_key)
-            if dist_sq < nearest.get(key, cutoff_sq + 1.0):
-                nearest[key] = dist_sq
+    def group(residue: gemmi.Residue) -> str | None:
+        """Polymer side "P", ligand side "L", or None for neither."""
+
+        if residue.subchain in polymers:
+            return "P"
+        if include_waters or residue.name.upper() not in WATER_COMP_IDS:
+            return "L"
+        return None
+
+    model, sides = _contact_model(structure.gemmi_structure, group)
+    nearest: dict[tuple[_ResidueKey, _ResidueKey], float] = {}
+    for key_1, key_2, distance in _contacts(model, distance_cutoff):
+        # Partners come from different groups; put the ligand first.
+        pair = (key_2, key_1) if key_1[0] in polymers else (key_1, key_2)
+        if distance < nearest.get(pair, distance + 1.0):
+            nearest[pair] = distance
 
     return [
         _contact_row(
-            structure.entry_id,
-            atoms_of[polymer_key],
-            atoms_of[ligand_key],
-            dist_sq,
+            structure.entry_id, polymer_key, sides[polymer_key], ligand_key, sides[ligand_key], d
         )
-        for (ligand_key, polymer_key), dist_sq in sorted(
+        for (ligand_key, polymer_key), d in sorted(
             nearest.items(), key=lambda item: _sort_key(item[0])
         )
     ]
@@ -96,15 +92,6 @@ def polymer_asym_ids(structure: Structure) -> set[str]:
     }
 
 
-def atoms_by_asym_id(structure: Structure) -> dict[str, list[AtomSiteRecord]]:
-    """Structure.atoms grouped by label_asym_id."""
-
-    grouped: dict[str, list[AtomSiteRecord]] = defaultdict(list)
-    for atom in structure.atoms:
-        grouped[atom.label_asym_id].append(atom)
-    return grouped
-
-
 def annotate_chain_interfaces(
     structure: Structure,
     distance_cutoff: float = 4.0,
@@ -115,8 +102,8 @@ def annotate_chain_interfaces(
 
     For each pair of polymer chains, finds residue pairs (one per chain)
     with at least one pair of selected atoms within `distance_cutoff`
-    angstroms. Chain pairs whose bounding boxes are further apart than
-    the cutoff are skipped without comparing atoms.
+    angstroms of each other, as written (never through a crystal
+    symmetry image).
 
     Args:
         structure: The structure to scan for chain-chain contacts.
@@ -150,102 +137,32 @@ def annotate_chain_interfaces(
     if atom_set not in CONTACT_ATOM_SETS:
         raise ValueError(f"atom_set must be one of {sorted(CONTACT_ATOM_SETS)}, got {atom_set!r}")
 
-    selected = _select_contact_atoms(structure, atom_set, polymer_types)
-    boxes = {chain_id: _bounding_box(atoms) for chain_id, atoms in selected.items()}
-    grids = {
-        chain_id: _spatial_grid(atoms, distance_cutoff) for chain_id, atoms in selected.items()
-    }
-    cutoff_sq = distance_cutoff * distance_cutoff
+    chain_entity = _contact_chain_entities(structure, polymer_types)
+    backbone_of = _backbone_by_entity(structure.entities)
+    model, sides = _contact_model(structure.gemmi_structure, lambda r: r.subchain, chain_entity)
+    model = _keep_atom_set(
+        model, atom_set, {c: backbone_of.get(e) for c, e in chain_entity.items()}
+    )
 
-    residues = {_residue_key(atom): atom for atoms in selected.values() for atom in reversed(atoms)}
-    rows = []
-    for chain_a, chain_b in combinations(sorted(selected), 2):
-        if _boxes_apart(boxes[chain_a], boxes[chain_b], distance_cutoff):
-            continue
-        pairs = _chain_pair_contacts(
-            selected[chain_a],
-            boxes[chain_b],
-            grids[chain_b],
-            distance_cutoff,
-            cutoff_sq,
+    nearest: dict[tuple[_ResidueKey, _ResidueKey], float] = {}
+    for key_1, key_2, distance in _contacts(model, distance_cutoff):
+        # Side 1 on the chain that sorts first.
+        pair = (key_1, key_2) if key_1[0] < key_2[0] else (key_2, key_1)
+        if distance < nearest.get(pair, distance + 1.0):
+            nearest[pair] = distance
+
+    return [
+        _contact_row(structure.entry_id, key_1, sides[key_1], key_2, sides[key_2], d)
+        for (key_1, key_2), d in sorted(
+            nearest.items(), key=lambda item: (item[0][0][0], item[0][1][0], _sort_key(item[0]))
         )
-        for (key_a, key_b), dist_sq in sorted(pairs.items(), key=lambda item: _sort_key(item[0])):
-            rows.append(
-                _contact_row(
-                    structure.entry_id,
-                    residues[key_a],
-                    residues[key_b],
-                    dist_sq,
-                )
-            )
-    return rows
+    ]
 
 
-def _residue_key(
-    atom: AtomSiteRecord,
-) -> tuple[str, int | None, str | None, str]:
-    """An atom's residue: (label_asym_id, label_seq_id, auth_seq_id,
-    insertion code or "")."""
-
-    return (
-        atom.label_asym_id,
-        atom.label_seq_id,
-        atom.auth_seq_id,
-        _ins_code(atom),
-    )
-
-
-def _ins_code(atom: AtomSiteRecord) -> str:
-    """An atom's insertion code, "" for none ("?" and "." included)."""
-
-    ins = (atom.pdbx_PDB_ins_code or "").strip()
-    return "" if ins in {"?", "."} else ins
-
-
-def _sort_key(pair: tuple[tuple, tuple]) -> tuple:
-    """Sort residue pairs by chain, then residue number (None first)."""
-
-    return tuple(
-        (chain, seq is not None, seq or 0, auth or "", ins) for chain, seq, auth, ins in pair
-    )
-
-
-def _side(atom: AtomSiteRecord, side: str) -> dict[str, Any]:
-    """Both namings of atom's residue, as `ResidueContactRow` side fields."""
-
-    ins = _ins_code(atom)
-    return {
-        f"chain_id{side}": atom.label_asym_id,
-        f"seq_id{side}": atom.label_seq_id,
-        f"auth_chain_id{side}": atom.auth_asym_id,
-        f"auth_seq_id{side}": atom.auth_seq_id,
-        f"ins_code{side}": ins or None,
-        f"comp_id{side}": atom.label_comp_id,
-    }
-
-
-def _contact_row(
-    entry_id: str,
-    atom_1: AtomSiteRecord,
-    atom_2: AtomSiteRecord,
-    dist_sq: float,
-) -> ResidueContactRow:
-    """A contact row between the residues of atom_1 and atom_2."""
-
-    return ResidueContactRow(
-        entry_id=entry_id,
-        **_side(atom_1, "_1"),
-        **_side(atom_2, "_2"),
-        distance=round(dist_sq**0.5, 3),
-    )
-
-
-def _select_contact_atoms(
-    structure: Structure,
-    atom_set: ContactAtomSet,
-    polymer_types: list[str] | None,
-) -> dict[str, list[AtomSiteRecord]]:
-    """Selected atoms per kept polymer chain; chains with none are dropped."""
+def _contact_chain_entities(
+    structure: Structure, polymer_types: list[str] | None
+) -> dict[str, str]:
+    """Entity id per polymer chain kept by polymer_types."""
 
     entities = {entity.id: entity for entity in structure.entities}
     chain_entity: dict[str, str] = {}
@@ -258,141 +175,147 @@ def _select_contact_atoms(
         ):
             continue
         chain_entity[asym.id] = entity.id
+    return chain_entity
 
-    nucleic_backbone = _backbone_by_entity(structure.entities)
-    selected: dict[str, list[AtomSiteRecord]] = defaultdict(list)
-    for atom in structure.atoms:
-        entity_id = chain_entity.get(atom.label_asym_id)
-        if entity_id is None:
+
+def _contact_model(
+    st: gemmi.Structure,
+    group_of: Callable[[gemmi.Residue], str | None],
+    only: Collection[str] | None = None,
+) -> tuple[gemmi.Model, dict[_ResidueKey, _SideInfo]]:
+    """A private model with one chain per group (group_of(residue); None
+    leaves the residue out), holding copies of the residues of subchains in
+    only (all if None), altlocs cleared; plus each residue key's side info
+    (first residue in file order)."""
+
+    chains: dict[str, gemmi.Chain] = {}
+    sides: dict[_ResidueKey, _SideInfo] = {}
+    for chain, residue in iter_residues(st):
+        if (only is not None and residue.subchain not in only) or not len(residue):
             continue
-        backbone = nucleic_backbone.get(entity_id, _PROTEIN_BACKBONE)
-        if _in_atom_set(atom, atom_set, backbone):
-            selected[atom.label_asym_id].append(atom)
-    return dict(selected)
+        group = group_of(residue)
+        if group is None:
+            continue
+        if group not in chains:
+            chains[group] = gemmi.Chain(group)
+        chains[group].add_residue(residue)
+        sides.setdefault(_residue_key(residue), (residue.name, chain.name))
+    model = gemmi.Model(1)
+    for chain in chains.values():
+        model.add_chain(chain)
+    # Contacts never depended on altlocs; gemmi's search would skip pairs
+    # of different conformers.
+    clear_altlocs(model)
+    return model, sides
 
 
-def _in_atom_set(atom: AtomSiteRecord, atom_set: ContactAtomSet, backbone: frozenset[str]) -> bool:
-    """Whether atom belongs to atom_set (backbone: its chain's names)."""
+def _keep_atom_set(
+    model: gemmi.Model,
+    atom_set: ContactAtomSet,
+    nucleic_backbone: Mapping[str, frozenset[str] | None],
+) -> gemmi.Model:
+    """model (whose chains are named by label_asym_id) with only the atoms
+    in atom_set; mutated or replaced."""
 
     if atom_set == "all":
-        return True
+        return model
     if atom_set == "heavy":
-        return atom.type_symbol.upper() not in HYDROGEN_ELEMENTS
-    if atom_set == "backbone":
-        return atom.label_atom_id in backbone
-    return atom.label_atom_id == "CA"
+        _HEAVY.remove_not_selected(model)
+        return model
+    kept = gemmi.Model(1)
+    for chain in model:
+        if atom_set == "ca":
+            names = "CA"
+        else:
+            names = ",".join(sorted(nucleic_backbone.get(chain.name) or _PROTEIN_BACKBONE))
+        holder = gemmi.Model(1)
+        holder.add_chain(chain)
+        gemmi.Selection(f"//*//{names}").remove_not_selected(holder)
+        kept.add_chain(holder[0])
+    return kept
 
 
-def _chain_pair_contacts(
-    atoms_a: list[AtomSiteRecord],
-    box_b: tuple[float, float, float, float, float, float],
-    grid_b: dict[tuple[int, int, int], list[AtomSiteRecord]],
-    cutoff: float,
-    cutoff_sq: float,
-) -> dict[tuple[tuple, tuple], float]:
-    """Residue pairs with an atom of atoms_a within cutoff of grid_b,
-    with their closest squared distance."""
+def _contacts(model: gemmi.Model, cutoff: float) -> list[tuple[_ResidueKey, _ResidueKey, float]]:
+    """(residue key, residue key, distance) for every atom pair in different
+    chains of model within cutoff (inclusive), coordinates as written."""
 
-    min_x, min_y, min_z, max_x, max_y, max_z = box_b
-    cell_size = _cell_size(cutoff)
-    pairs: dict[tuple[tuple, tuple], float] = {}
-    for atom_a in atoms_a:
-        # Only atoms inside chain b's box grown by the cutoff can touch it.
-        if not (
-            min_x - cutoff <= atom_a.Cartn_x <= max_x + cutoff
-            and min_y - cutoff <= atom_a.Cartn_y <= max_y + cutoff
-            and min_z - cutoff <= atom_a.Cartn_z <= max_z + cutoff
-        ):
+    # An empty cell: no symmetry images. The search radius has a margin;
+    # the exact test is below (gemmi's is strict).
+    search = gemmi.NeighborSearch(model, gemmi.UnitCell(), _grid_radius(model, cutoff + 0.01))
+    search.populate(include_h=True)
+    contact_search = gemmi.ContactSearch(cutoff + 0.01)
+    contact_search.ignore = gemmi.ContactSearch.Ignore.SameChain
+    found = []
+    for result in contact_search.find_contacts(search):
+        if result.dist > cutoff:
             continue
-        for atom_b in _neighbor_atoms(grid_b, _cell_key(atom_a, cell_size)):
-            dist_sq = _squared_distance(atom_a, atom_b)
-            if dist_sq > cutoff_sq:
-                continue
-            key = (_residue_key(atom_a), _residue_key(atom_b))
-            if dist_sq < pairs.get(key, cutoff_sq + 1.0):
-                pairs[key] = dist_sq
-    return pairs
+        found.append(
+            (
+                _residue_key(result.partner1.residue),
+                _residue_key(result.partner2.residue),
+                result.dist,
+            )
+        )
+    return found
 
 
-def _bounding_box(
-    atoms: list[AtomSiteRecord],
-) -> tuple[float, float, float, float, float, float]:
-    """Axis-aligned box (min x, min y, min z, max x, max y, max z)."""
+def _grid_radius(model: gemmi.Model, radius: float) -> float:
+    """radius, raised so the neighbour grid over model's bounding box has at
+    most ~100 cells per edge (a dense grid of small cells over far-apart
+    chains takes gigabytes)."""
 
-    xs = [atom.Cartn_x for atom in atoms]
-    ys = [atom.Cartn_y for atom in atoms]
-    zs = [atom.Cartn_z for atom in atoms]
-    return min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)
+    holder = gemmi.Structure()
+    holder.add_model(model)
+    box = holder.calculate_box()
+    if box.minimum.x > box.maximum.x:  # no atoms
+        return radius
+    edge = max(box.get_size().x, box.get_size().y, box.get_size().z)
+    return max(radius, edge / 100)
 
 
-def _boxes_apart(
-    box_a: tuple[float, float, float, float, float, float],
-    box_b: tuple[float, float, float, float, float, float],
-    cutoff: float,
-) -> bool:
-    """Whether the two boxes are more than cutoff apart on any axis."""
+def _residue_key(residue: gemmi.Residue) -> _ResidueKey:
+    """A residue's (label_asym_id, label_seq_id, auth_seq_id, insertion code
+    or "")."""
 
-    return any(
-        box_a[axis] - box_b[axis + 3] > cutoff or box_b[axis] - box_a[axis + 3] > cutoff
-        for axis in range(3)
+    return (residue.subchain, residue.label_seq, str(residue.seqid.num), ins_code(residue) or "")
+
+
+def _sort_key(pair: tuple[tuple, tuple]) -> tuple:
+    """Sort residue pairs by chain, then residue number (None first)."""
+
+    return tuple(
+        (chain, seq is not None, seq or 0, auth or "", ins) for chain, seq, auth, ins in pair
     )
 
 
-# Cell-list spatial index: bucket atoms into cutoff-sized grid cells so a
-# distance query only has to check the 27 cells around a point instead of
-# every atom. Cell size == cutoff guarantees any atom within cutoff of a
-# point falls in that point's cell or an immediate neighbor (standard
-# Verlet cell-list argument), so this is exact, not approximate.
+def _side(key: _ResidueKey, info: _SideInfo, side: str) -> dict[str, Any]:
+    """Both namings of a residue, as `ResidueContactRow` side fields."""
+
+    chain_id, seq_id, auth_seq_id, ins = key
+    comp_id, auth_chain_id = info
+    return {
+        f"chain_id{side}": chain_id,
+        f"seq_id{side}": seq_id,
+        f"auth_chain_id{side}": auth_chain_id,
+        f"auth_seq_id{side}": auth_seq_id,
+        f"ins_code{side}": ins or None,
+        f"comp_id{side}": comp_id,
+    }
 
 
-def _cell_size(cutoff: float) -> float:
-    """Grid cell edge length for a distance cutoff (guards against a
-    zero/negative cutoff)."""
+def _contact_row(
+    entry_id: str,
+    key_1: _ResidueKey,
+    info_1: _SideInfo,
+    key_2: _ResidueKey,
+    info_2: _SideInfo,
+    distance: float,
+) -> ResidueContactRow:
+    """A contact row between two residues."""
 
-    return cutoff if cutoff > 0 else 1e-6
-
-
-def _cell_key(atom: AtomSiteRecord, cell_size: float) -> tuple[int, int, int]:
-    """Grid cell coordinates containing atom, for a given cell_size."""
-
-    return (
-        int(atom.Cartn_x // cell_size),
-        int(atom.Cartn_y // cell_size),
-        int(atom.Cartn_z // cell_size),
-    )
-
-
-def _spatial_grid(
-    atoms: list[AtomSiteRecord], cutoff: float
-) -> dict[tuple[int, int, int], list[AtomSiteRecord]]:
-    """Bucket atoms into cutoff-sized grid cells for neighbor queries."""
-
-    cell_size = _cell_size(cutoff)
-    grid: dict[tuple[int, int, int], list[AtomSiteRecord]] = defaultdict(list)
-    for atom in atoms:
-        grid[_cell_key(atom, cell_size)].append(atom)
-    return grid
-
-
-def _neighbor_atoms(
-    grid: dict[tuple[int, int, int], list[AtomSiteRecord]],
-    key: tuple[int, int, int],
-):
-    """Atoms in the 27 grid cells around key (the cell plus its
-    immediate neighbors)."""
-
-    x, y, z = key
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            for dz in (-1, 0, 1):
-                yield from grid.get((x + dx, y + dy, z + dz), ())
-
-
-def _squared_distance(left: AtomSiteRecord, right: AtomSiteRecord) -> float:
-    """Squared Euclidean distance between two atoms' Cartesian coordinates."""
-
-    return (
-        (left.Cartn_x - right.Cartn_x) ** 2
-        + (left.Cartn_y - right.Cartn_y) ** 2
-        + (left.Cartn_z - right.Cartn_z) ** 2
+    return ResidueContactRow(
+        entry_id=entry_id,
+        **_side(key_1, info_1, "_1"),
+        **_side(key_2, info_2, "_2"),
+        distance=round(distance, 3),
     )

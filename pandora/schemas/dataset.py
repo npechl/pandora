@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field
 
 from pandora.schemas.annotation import ContactAtomSet
 from pandora.schemas.common import RankKey
-from pandora.schemas.structure import AtomSiteRecord
 
 
 class ChainRecord(BaseModel):
@@ -74,7 +73,9 @@ class ResidueRecord(BaseModel):
         auth_chain_id: The residue's `auth_asym_id`, if known.
         ins_code: The residue's insertion code, None for none.
         comp_id: The residue's component id (e.g. "ALA").
-        atoms: Every atom belonging to this residue.
+        atom_names: The names of the residue's atoms, in file order.
+        coords: Each atom's (x, y, z) in angstroms, aligned with
+            `atom_names`.
     """
 
     entry_id: str
@@ -84,9 +85,8 @@ class ResidueRecord(BaseModel):
     auth_chain_id: str | None = None
     ins_code: str | None = None
     comp_id: str
-    atoms: list[AtomSiteRecord]
-    # Coordinates/B-factor live on each AtomSiteRecord — this record is a
-    # residue-scoped slice of Structure.atoms, not a re-derived summary.
+    atom_names: list[str]
+    coords: list[tuple[float, float, float]]
 
 
 class InterfaceRecord(BaseModel):

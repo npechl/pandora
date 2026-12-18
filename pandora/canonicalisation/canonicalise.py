@@ -14,7 +14,7 @@ from pandora.canonicalisation.entities import (
     _normalize_entities,
     _remap_raw_entity_ids,
 )
-from pandora.canonicalisation.ligands import filter_ligands
+from pandora.canonicalisation.ligands import _filter_ligands
 from pandora.canonicalisation.missing_data import (
     _drop_emptied_records,
     _handle_incomplete_chains,
@@ -38,7 +38,6 @@ from pandora.schemas.common import DiagnosticBundle
 from pandora.schemas.structure import (
     AssemblyRecord,
     AsymRecord,
-    AtomSiteRecord,
     ConnRecord,
     EntityRecord,
     SSRecord,
@@ -116,9 +115,9 @@ def canonicalise_structure(
     record = pr.record_original_mappings
     diagnostics = DiagnosticBundle()
 
-    original_atoms = structure.atoms
+    original_st = structure.gemmi_structure
     original_raw = structure.raw
-    atoms: list[AtomSiteRecord] = list(structure.atoms)
+    st = structure.gemmi_structure.clone()
     asym_units: list[AsymRecord] = list(structure.asym_units)
     entities: list[EntityRecord] = list(structure.entities)
     assemblies: list[AssemblyRecord] = list(structure.assemblies)
@@ -128,8 +127,8 @@ def canonicalise_structure(
     # map_modified_residues --------------------------------
     # First, so chain ids and seq ids still match
     # _pdbx_struct_mod_residue.
-    atoms, modified_residue_mapping = _map_modified_residues(
-        atoms,
+    modified_residue_mapping = _map_modified_residues(
+        st,
         structure.raw.get("_pdbx_struct_mod_residue", []),
         mrr,
         diagnostics,
@@ -144,7 +143,7 @@ def canonicalise_structure(
 
     # normalize_chain_ids --------------------------------
     chain_map, chain_id_mapping = _normalize_chain_ids(asym_units, ir.chain_id.strategy, record)
-    atoms, asym_units, structure = _apply_chain_map(atoms, asym_units, structure, chain_map)
+    asym_units, structure = _apply_chain_map(st, asym_units, structure, chain_map)
     assemblies = list(structure.assemblies)
     connections = list(structure.connections)
     secondary_structure = structure.secondary_structure
@@ -152,14 +151,13 @@ def canonicalise_structure(
     # normalize_assemblies --------------------------------
     (
         assemblies,
-        atoms,
         asym_units,
         connections,
         secondary_structure,
         assembly_mapping,
     ) = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         connections,
         secondary_structure,
@@ -169,26 +167,23 @@ def canonicalise_structure(
         diagnostics,
         structure.entry_id,
     )
-
     # handle_missing_atoms ---------------------------------------
-    atoms = _handle_missing_atoms(
-        atoms, mdr.missing_atoms, diagnostics, structure.entry_id, entities
-    )
+    _handle_missing_atoms(st, mdr.missing_atoms, diagnostics, structure.entry_id, entities)
 
     # handle_missing_residues ---------------------------------------
-    atoms = _handle_missing_residues(atoms, mdr.missing_residues, diagnostics, structure.entry_id)
+    _handle_missing_residues(st, mdr.missing_residues, diagnostics, structure.entry_id)
 
     # handle_incomplete_chains -------------------------------------
-    atoms, asym_units = _handle_incomplete_chains(atoms, asym_units, mdr.incomplete_chains)
+    asym_units = _handle_incomplete_chains(st, asym_units, mdr.incomplete_chains)
 
     # resolve_altlocs ------------------------------
-    atoms, altloc_selection_mapping = _resolve_altlocs(atoms, ar)
+    altloc_selection_mapping = _resolve_altlocs(st, ar)
 
     # normalize_residue_numbering ---------------------------------
     # After the gap checks (renumbering makes every chain contiguous)
     # and altloc resolution (so compositional disorder gets one number).
-    atoms, residue_number_mapping = _normalize_residue_numbering(
-        atoms,
+    residue_number_mapping = _normalize_residue_numbering(
+        st,
         chain_map,
         ir.residue_numbering.strategy,
         ir.residue_numbering.preserve_insertion_codes,
@@ -196,23 +191,21 @@ def canonicalise_structure(
     )
 
     # normalize_entities ---------------------------------------
-    entities, asym_units, atoms, entity_mapping, entity_id_map = _normalize_entities(
-        entities, asym_units, atoms, er, record
+    entities, asym_units, entity_mapping, entity_id_map = _normalize_entities(
+        entities, asym_units, st, er, record
     )
 
     # filter_ligands ---------------------------------------
-    atoms, asym_units = filter_ligands(
-        atoms, asym_units, entities, lr, diagnostics, structure.entry_id
-    )
+    asym_units = _filter_ligands(st, asym_units, entities, lr, diagnostics, structure.entry_id)
 
     # drop_emptied_records ---------------------------------------
     # Last, so it sees every step that removes atoms.
     asym_units, entities = _drop_emptied_records(
-        atoms, asym_units, entities, diagnostics, structure.entry_id
+        st, asym_units, entities, diagnostics, structure.entry_id
     )
 
     # validate_canonical_structure ---------------------------------------
-    status = _validate(atoms, asym_units, vr, diagnostics, structure.entry_id)
+    status = _validate(st, asym_units, vr, diagnostics, structure.entry_id)
     if status == "failed":
         # Errors if any, else the warnings that warnings_as_errors failed on.
         reasons = diagnostics.errors or diagnostics.warnings
@@ -224,7 +217,7 @@ def canonicalise_structure(
 
     # Verbatim categories that index chains or residues would contradict
     # the new atoms, so they go (and are listed in the provenance).
-    raw, dropped_raw_categories = _drop_stale_raw_categories(original_raw, original_atoms, atoms)
+    raw, dropped_raw_categories = _drop_stale_raw_categories(original_raw, original_st, st)
     # Verbatim `entity_id` columns follow the canonical entity ids.
     raw = _remap_raw_entity_ids(raw, entity_id_map)
 
@@ -233,7 +226,7 @@ def canonicalise_structure(
         structure.model_copy(
             update={
                 "raw": raw,
-                "atoms": atoms,
+                "gemmi_structure": st,
                 "asym_units": asym_units,
                 "entities": entities,
                 "assemblies": assemblies,

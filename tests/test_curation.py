@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from pandora.canonicalisation import canonicalise_structure
 from pandora.datasets import (
     curate_structure,
@@ -11,6 +13,7 @@ from pandora.datasets import (
 from pandora.export import structure_to_mmcif
 from pandora.metadata import collect_metadata
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi
 from pandora.schemas.canonicalisation import (
     ModifiedResidueRules,
     ValidationRules,
@@ -119,7 +122,7 @@ def test_organism_filter_requires_taxonomy():
 
 def test_content_rules_strip_ligands():
     structure = _load("1ayi")
-    has_hetatm = any(a.group_PDB == "HETATM" for a in structure.atoms)
+    has_hetatm = any(a.group_PDB == "HETATM" for a in atoms_from_gemmi(structure.gemmi_structure))
     assert has_hetatm, "fixture must contain ligand atoms for this test"
 
     policy = _policy(
@@ -129,7 +132,7 @@ def test_content_rules_strip_ligands():
     curated, exclusions, _ = curate_structure(structure, None, policy)
 
     assert exclusions == []
-    assert not any(a.group_PDB == "HETATM" for a in curated.atoms)
+    assert not any(a.group_PDB == "HETATM" for a in atoms_from_gemmi(curated.gemmi_structure))
 
 
 def test_deduplicate_structures():
@@ -357,7 +360,9 @@ def test_missing_middle_drops_only_that_chain():
         _policy(quality_rules=QualityRules(max_missing_middle_fraction=0.1)),
     )
     assert _chain_codes(exclusions) == [("A", "MISSING_MIDDLE")]
-    assert {a.label_asym_id for a in curated.atoms if a.label_seq_id} == {"B"}
+    assert {
+        a.label_asym_id for a in atoms_from_gemmi(curated.gemmi_structure) if a.label_seq_id
+    } == {"B"}
     assert "A" not in {u.id for u in curated.asym_units}
     assert "A" in {u.id for u in structure.asym_units}  # input untouched
 
@@ -585,7 +590,7 @@ def test_keep_polymer_types_drops_other_polymer_chains():
     ]
     assert {u.id for u in curated.asym_units} >= {"C", "D", "E"}
     assert not {"A", "B"} & {u.id for u in curated.asym_units}
-    assert not {"A", "B"} & {a.label_asym_id for a in curated.atoms}
+    assert not {"A", "B"} & {a.label_asym_id for a in atoms_from_gemmi(curated.gemmi_structure)}
     # SEQRES survives, so completeness rules still run on kept chains.
     assert "_entity_poly_seq" in curated.raw
     assert "_entity_poly_seq" not in provenance.dropped_raw_categories
@@ -727,5 +732,27 @@ def test_residue_records_carry_author_keys():
 
 
 def test_residue_record_without_author_keys_still_loads():
-    record = ResidueRecord(entry_id="1abc", chain_id="A", seq_id=1, comp_id="ALA", atoms=[])
+    record = ResidueRecord(
+        entry_id="1abc", chain_id="A", seq_id=1, comp_id="ALA", atom_names=[], coords=[]
+    )
     assert record.auth_chain_id is None and record.ins_code is None
+
+
+def test_residue_record_names_and_coords_align():
+    import gemmi
+
+    structure = _load("1a2c")
+    st = gemmi.read_structure(str(MMCIF_DIR / "a2" / "1a2c.cif"))
+    st.setup_entities()
+    first_atom = {}
+    for chain in st[0]:
+        for residue in chain:
+            first_atom.setdefault((residue.subchain, residue.label_seq), residue[0])
+
+    records = extract_residue_records(structure)
+    assert records
+    for record in records:
+        assert len(record.atom_names) == len(record.coords) > 0
+        atom = first_atom[(record.chain_id, record.seq_id)]
+        assert record.atom_names[0] == atom.name
+        assert record.coords[0] == pytest.approx((atom.pos.x, atom.pos.y, atom.pos.z), abs=1e-3)

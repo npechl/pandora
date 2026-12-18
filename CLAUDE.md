@@ -27,6 +27,14 @@ asked. Full dataset builds and benchmarks live in a separate repository,
   state, no hidden configuration.
 - **Never mutate inputs.** Return new objects via
   `.model_copy(update=...)`.
+- **Atoms live in gemmi.** `Structure.gemmi_structure` holds model 1's
+  chains, residues and atoms; everything else is pydantic. Never change
+  it in place: work on `.clone()` and put the clone in the new
+  `Structure`. Loop over residues in Python and leave per-atom work to
+  gemmi's C++ (selections, `find_atom`, `ContactSearch`, the mmCIF
+  writer): a Python loop over gemmi atoms costs microseconds per atom.
+  Helpers are in `pandora/_gemmi.py`. `Structure.atoms` is a deprecated
+  view; don't use it in `pandora/`.
 - **Behaviour is driven by policies.** Choices a user might want to vary
   (canonicalisation rules, curation filters, split settings) live in
   pydantic policy models, loadable from YAML via `load_policy()` (see

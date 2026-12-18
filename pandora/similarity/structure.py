@@ -6,6 +6,7 @@ import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from pandora._gemmi import iter_residues
 from pandora.datasets.records import interface_residue_pairs
 from pandora.schemas.annotation import LayerDescription, ResidueContactRow
 from pandora.schemas.structure import Structure
@@ -53,19 +54,19 @@ def residue_positions(structure: Structure, chain_id: str) -> dict[int, int]:
         chain_id: The `label_asym_id` of the chain.
 
     Returns:
-        One entry per residue that has atoms for this chain in
-        `structure.atoms` (first-appearance order). A residue missing
-        from `structure.atoms` (no resolved density) is absent here too
-        — it's also absent from the exported file, so there's nothing
-        for Foldseek to number.
+        One entry per residue of this chain that has atoms
+        (first-appearance order). A residue without atoms (no resolved
+        density) is absent here too — it's also absent from the exported
+        file, so there's nothing for Foldseek to number.
     """
 
     positions: dict[int, int] = {}
-    for atom in structure.atoms:
-        if atom.label_asym_id != chain_id or atom.label_seq_id is None:
+    for _, residue in iter_residues(structure.gemmi_structure):
+        seq_id = residue.label_seq
+        if residue.subchain != chain_id or seq_id is None or not len(residue):
             continue
-        if atom.label_seq_id not in positions:
-            positions[atom.label_seq_id] = len(positions) + 1
+        if seq_id not in positions:
+            positions[seq_id] = len(positions) + 1
     return positions
 
 

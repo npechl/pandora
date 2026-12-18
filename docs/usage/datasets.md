@@ -389,7 +389,8 @@ Removing a chain keeps the rest of the entry. `min_polymer_chains` and `min_chai
         for e in exclusions:
             print(f"  {e.chain_id or 'entry'}: {e.reason_code} - {e.message}")
         if curated is not None:
-            chains = sorted({a.label_asym_id for a in curated.atoms if a.label_seq_id})
+            model = curated.gemmi_structure[0]
+            chains = sorted({r.subchain for c in model for r in c if r.label_seq})
             print(f"  kept polymer chains: {chains}")
 
 
@@ -593,7 +594,9 @@ When a missing-fraction rule is set, a chain that can't be measured (no SEQRES, 
         content_rules=ContentRules(keep_ligands=False, keep_waters=False, keep_ions=False),
     )
     curated, exclusions, _ = curate_structure(structure, None, policy)
-    print(len(structure.atoms), "->", len(curated.atoms), "atoms;", exclusions)
+    before = structure.gemmi_structure[0].count_atom_sites()
+    after = curated.gemmi_structure[0].count_atom_sites()
+    print(before, "->", after, "atoms;", exclusions)
     ```
 
     ```text
@@ -614,15 +617,13 @@ When a missing-fraction rule is set, a chain that can't be measured (no SEQRES, 
       keep_ions: false
     EOF
     pandora structures curate raw/ protein/ --policy protein.yaml --table-format jsonl
-    pandora structures convert raw/104m.cif before.json
-    pandora structures convert protein/structures/04/104m.cif after.json
-    jq '.atoms | length' before.json after.json
+    for f in raw/104m.cif protein/structures/04/104m.cif; do
+      python -c 'import gemmi, sys; print(gemmi.read_structure(sys.argv[1])[0].count_atom_sites())' "$f"
+    done
     ```
 
     ```text
     curated: 1 retained, 0 excluded -> protein
-    exported -> before.json
-    exported -> after.json
     1450
     1217
     ```
@@ -858,4 +859,4 @@ print(
 # 5 A B 35
 ```
 
-`extract_residue_records()` carries each residue's full atom list (coordinates, B-factor, ...) rather than a bare count — residue-level ML use cases (contact maps, solvent exposure) don't need to go back to the structure. Each residue record carries both namings (`chain_id`/`seq_id` and `auth_chain_id`/`auth_seq_id`/`ins_code`), so [layers join onto it](annotation.md#using-layers-in-a-dataset) by either. `extract_interface_records()` takes any [`residue_contacts` layer](annotation.md#contacts-are-one-layer) — Pandora's [`annotate_chain_interfaces()`](annotation.md#chain-chain-interfaces) or another tool's contacts imported with `pandora annotations import` — and groups it into one record per polymer chain pair; it doesn't compute contacts itself. Pairs are unordered, a residue pair reported on several rows counts once, and ligand and same-chain rows are skipped. Pass `distance_cutoff` and `atom_set` to record the settings the contacts were computed with; they stay `None` when unknown. Each `InterfaceRecord` carries the `residue_pairs`.
+`extract_residue_records()` carries each residue's atom names and coordinates (`atom_names`, `coords`, in the same order) rather than a bare count — residue-level ML use cases (contact maps, solvent exposure) don't need to go back to the structure. Each residue record carries both namings (`chain_id`/`seq_id` and `auth_chain_id`/`auth_seq_id`/`ins_code`), so [layers join onto it](annotation.md#using-layers-in-a-dataset) by either. `extract_interface_records()` takes any [`residue_contacts` layer](annotation.md#contacts-are-one-layer) — Pandora's [`annotate_chain_interfaces()`](annotation.md#chain-chain-interfaces) or another tool's contacts imported with `pandora annotations import` — and groups it into one record per polymer chain pair; it doesn't compute contacts itself. Pairs are unordered, a residue pair reported on several rows counts once, and ligand and same-chain rows are skipped. Pass `distance_cutoff` and `atom_set` to record the settings the contacts were computed with; they stay `None` when unknown. Each `InterfaceRecord` carries the `residue_pairs`.

@@ -63,6 +63,7 @@ A similarity table doesn't record whether its IDs are entries, chains or interfa
 
 - `--overwrite` on every command except `entries fetch`: without it a command refuses an `OUT` that already holds its outputs, with it deletes only those (for `structures/`, the whole tree). `entries fetch` adds to a folder that already holds a fetch, because the folder is also the download cache.
 - `--table-format {parquet,jsonl}` on every command that writes a table (default Parquet; `jsonl` needs no `export` extra). Similarity layers are Parquet only. A table with no rows is not written.
+- `--workers N` on `structures canonicalise` and `structures curate`: entries run `N` at a time in worker processes (`_map_entries`). Workers only compute; the main process checks duplicates and writes every file and table, in input order, so the output does not depend on `N`.
 - `--hit-filter`, `--min-score`, `--min-coverage` and `--similarity-items` are defined once and attached to every command that takes similarity input. Each can be given once for all inputs or once per input, in order.
 - One result line on stdout; warnings go to stderr as `<group> <command>: warning: ...`.
 

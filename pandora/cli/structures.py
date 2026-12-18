@@ -5,11 +5,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
-from collections import Counter, defaultdict
+import tempfile
+from collections import Counter, defaultdict, deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ProcessPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TextIO
+
+from pydantic import BaseModel
 
 from pandora._util import now_iso
 from pandora.canonicalisation import (
@@ -40,7 +48,7 @@ from pandora.datasets import (
     dataset_chain_records,
     find_contained,
 )
-from pandora.export import read_records, structure_to_mmcif, write_json
+from pandora.export import read_records, structure_to_mmcif
 from pandora.ingestion import mirror_path
 from pandora.metadata import collect_metadata
 from pandora.parsing import mmcif_to_structure
@@ -61,34 +69,143 @@ from pandora.schemas.dataset import (
 )
 from pandora.schemas.provenance import CurationEntryRecord
 from pandora.schemas.similarity import SimilarityCluster
-from pandora.schemas.structure import Structure
 from pandora.similarity import item_id
 
 
-def _skip_too_large(
-    path: Path,
-    policy: canonicalisationPolicy,
+@dataclass
+class _EntryOutcome:
+    """What a worker made of one input file. `entry_id` is set once the
+    file parsed; `staged` is the structure file the worker wrote, which the
+    main process moves to `out / written` if it keeps the entry."""
+
+    path: Path
+    entry_id: str | None = None
+    error: tuple[str, str] | None = None
+    too_large: bool = False
+    staged: Path | None = None
+    written: Path | None = None
+    tables: dict[str, list[BaseModel]] = field(default_factory=dict)
+    mappings_line: str = ""
+
+
+def _map_entries(
+    worker: Callable[[tuple[int, Path]], _EntryOutcome],
+    items: list[tuple[int, Path]],
+    workers: int,
+) -> Iterator[_EntryOutcome]:
+    """worker(item) for each item, in input order, on `workers` processes.
+
+    At most `4 * workers` items are in flight, so only that many outcomes
+    wait in memory; a slow entry holds back the output, not the workers.
+    """
+
+    if workers <= 1:
+        yield from map(worker, items)
+        return
+    window = workers * 4
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        pending: deque[Future[_EntryOutcome]] = deque()
+        for item in items:
+            pending.append(pool.submit(worker, item))
+            if len(pending) >= window:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
+def _accept(
+    outcome: _EntryOutcome,
+    out: Path,
+    seen: set[str],
     counts: Counter[str],
     failures: TextIO,
 ) -> bool:
-    """Record a `TooLarge` failure and return True when the entry's
-    estimated atom count is above `policy.max_atoms`."""
+    """Record outcome's failure or duplicate and return False, or move its
+    staged structure file into place and return True."""
 
-    if policy.max_atoms is None:
+    duplicate = False
+    if outcome.entry_id is not None:
+        key = outcome.entry_id.lower()
+        duplicate = key in seen
+        seen.add(key)
+    if duplicate or outcome.error is not None:
+        counts["entries_failed"] += 1
+        if outcome.too_large:
+            counts["entries_too_large"] += 1
+        if duplicate:
+            failures.write(duplicate_line(outcome.path, outcome.entry_id))
+        else:
+            failures.write(failure_line(outcome.path, *outcome.error))
+        if outcome.staged is not None:
+            outcome.staged.unlink(missing_ok=True)
         return False
-    n_atoms = estimate_atom_count(path, policy)
-    if n_atoms <= policy.max_atoms:
-        return False
-    counts["entries_failed"] += 1
-    counts["entries_too_large"] += 1
-    failures.write(
-        failure_line(
-            path,
-            "TooLarge",
-            f"estimated {n_atoms} atoms > max_atoms {policy.max_atoms}",
-        )
-    )
+    if outcome.staged is not None:
+        dest = out / outcome.written
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(outcome.staged, dest)
     return True
+
+
+def _run_entries(
+    worker: Callable[..., _EntryOutcome],
+    paths: list[Path],
+    workers: int,
+    out: Path,
+    counts: Counter[str],
+    failures: TextIO,
+) -> Iterator[_EntryOutcome]:
+    """Run worker on every path and yield the kept outcomes in input order,
+    recording failures and duplicates. Workers write structure files to a
+    staging folder inside `out`; only the main process decides which ones
+    stay, so the output does not depend on `workers`."""
+
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=out))
+    try:
+        seen: set[str] = set()
+        staged_worker = partial(worker, staging=staging)
+        for outcome in _map_entries(staged_worker, list(enumerate(paths)), workers):
+            counts["entries_in"] += 1
+            if _accept(outcome, out, seen, counts, failures):
+                yield outcome
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _canonicalise_path(
+    item: tuple[int, Path], policy: canonicalisationPolicy, staging: Path
+) -> _EntryOutcome:
+    """Size-check, parse and canonicalise one file; write it to `staging`."""
+
+    index, path = item
+    outcome = _EntryOutcome(path)
+    try:
+        if policy.max_atoms is not None:
+            n_atoms = estimate_atom_count(path, policy)
+            if n_atoms > policy.max_atoms:
+                outcome.too_large = True
+                outcome.error = (
+                    "TooLarge",
+                    f"estimated {n_atoms} atoms > max_atoms {policy.max_atoms}",
+                )
+                return outcome
+        parsed, _, _ = mmcif_to_structure(str(path))
+        if parsed is None:
+            raise ValueError(f"could not parse {path}")
+        outcome.entry_id = parsed.entry_id
+        canon, mappings, prov = canonicalise_structure(parsed, policy)
+        outcome.written = mirror_path(Path("structures"), parsed.entry_id.lower())
+        outcome.staged = structure_to_mmcif(canon, staging / f"{index}.cif")
+    except ENTRY_ERRORS as exc:
+        outcome.error = (type(exc).__name__, str(exc))
+        return outcome
+    outcome.tables = {
+        "entries": [canonicalisation_entry_record(canon, prov, outcome.written)],
+        "chain_copies": chain_copy_records(canon, mappings),
+    }
+    line = {"entry_id": canon.entry_id}
+    line.update(mappings.model_dump(mode="json"))
+    outcome.mappings_line = json.dumps(line) + "\n"
+    return outcome
 
 
 def _cmd_canonicalise(args: argparse.Namespace) -> None:
@@ -109,37 +226,15 @@ def _cmd_canonicalise(args: argparse.Namespace) -> None:
         **({} if policy.max_atoms is None else {"entries_too_large": 0}),
     )
     entries, copies = [], []
-    seen: set[str] = set()
     with (
         (out / "failures.jsonl").open("w") as failures,
         (out / "mappings.jsonl").open("w") as mappings_file,
     ):
-        for path in paths:
-            counts["entries_in"] += 1
-            try:
-                if _skip_too_large(path, policy, counts, failures):
-                    continue
-                parsed, _, _ = mmcif_to_structure(str(path))
-                if parsed is None:
-                    raise ValueError(f"could not parse {path}")
-                stem = parsed.entry_id.lower()
-                if stem in seen:
-                    counts["entries_failed"] += 1
-                    failures.write(duplicate_line(path, parsed.entry_id))
-                    continue
-                seen.add(stem)
-                canon, mappings, prov = canonicalise_structure(parsed, policy)
-                written = mirror_path(Path("structures"), stem)
-                structure_to_mmcif(canon, out / written)
-            except ENTRY_ERRORS as exc:
-                counts["entries_failed"] += 1
-                failures.write(failure_line(path, type(exc).__name__, str(exc)))
-                continue
-            entries.append(canonicalisation_entry_record(canon, prov, written))
-            copies += chain_copy_records(canon, mappings)
-            line = {"entry_id": canon.entry_id}
-            line.update(mappings.model_dump(mode="json"))
-            mappings_file.write(json.dumps(line) + "\n")
+        worker = partial(_canonicalise_path, policy=policy)
+        for outcome in _run_entries(worker, paths, args.workers, out, counts, failures):
+            entries += outcome.tables["entries"]
+            copies += outcome.tables["chain_copies"]
+            mappings_file.write(outcome.mappings_line)
 
     counts["entries_kept"] = len(entries)
     write_table(entries, out, "entries", args.table_format)
@@ -174,33 +269,38 @@ def _read_copies(folder: Path) -> dict[str, dict[str, str]]:
     return copies
 
 
-def _curate_one(
-    structure: Structure,
-    policy: DatasetCurationPolicy,
-    copies: dict[str, dict[str, str]],
-    out: Path,
-) -> tuple[list[ExclusionRecord], list[DatasetChainRecord], CurationEntryRecord | None]:
-    """Curate one structure; write it under `out` if kept. Returns its
-    exclusions, chain rows and entry row (None if not kept)."""
+def _curate_path(
+    item: tuple[int, Path], policy: DatasetCurationPolicy, staging: Path
+) -> _EntryOutcome:
+    """Parse and curate one file; write it to `staging` if kept. Chain rows
+    leave `copy_of` empty: the main process fills it in."""
 
-    metadata = collect_metadata(structure)
-    curated, dropped, prov = curate_structure(structure, metadata, policy)
-    if curated is None:
-        return dropped, [], None
-    written = mirror_path(Path("structures"), curated.entry_id.lower())
-    structure_to_mmcif(curated, out / written)
-    rows = dataset_chain_records(
-        curated,
-        metadata,
-        policy.quality_rules.missing_residue_definition,
-        copy_of=copies.get(curated.entry_id),
-        structure_path=written,
-    )
-    return (
-        dropped,
-        rows,
-        curation_entry_record(curated, metadata, prov, written),
-    )
+    index, path = item
+    outcome = _EntryOutcome(path)
+    try:
+        structure, _, _ = mmcif_to_structure(str(path))
+        if structure is None:
+            raise ValueError(f"could not parse {path}")
+        outcome.entry_id = structure.entry_id
+        metadata = collect_metadata(structure)
+        curated, dropped, prov = curate_structure(structure, metadata, policy)
+        outcome.tables = {"exclusions": dropped, "chains": [], "entries": []}
+        if curated is None:
+            return outcome
+        outcome.written = mirror_path(Path("structures"), curated.entry_id.lower())
+        outcome.staged = structure_to_mmcif(curated, staging / f"{index}.cif")
+        outcome.tables["chains"] = dataset_chain_records(
+            curated,
+            metadata,
+            policy.quality_rules.missing_residue_definition,
+            structure_path=outcome.written,
+        )
+        outcome.tables["entries"] = [
+            curation_entry_record(curated, metadata, prov, outcome.written)
+        ]
+    except ENTRY_ERRORS as exc:
+        outcome.error = (type(exc).__name__, str(exc))
+    return outcome
 
 
 def _cmd_curate(args: argparse.Namespace) -> None:
@@ -221,29 +321,16 @@ def _cmd_curate(args: argparse.Namespace) -> None:
     entries: list[CurationEntryRecord] = []
     chains: list[DatasetChainRecord] = []
     exclusions: list[ExclusionRecord] = []
-    seen: set[str] = set()
     with (out / "failures.jsonl").open("w") as failures:
-        for path in paths:
-            counts["entries_in"] += 1
-            try:
-                structure, _, _ = mmcif_to_structure(str(path))
-                if structure is None:
-                    raise ValueError(f"could not parse {path}")
-                key = structure.entry_id.lower()
-                if key in seen:
-                    counts["entries_failed"] += 1
-                    failures.write(duplicate_line(path, structure.entry_id))
-                    continue
-                seen.add(key)
-                dropped, rows, entry = _curate_one(structure, policy, copies, out)
-            except ENTRY_ERRORS as exc:
-                counts["entries_failed"] += 1
-                failures.write(failure_line(path, type(exc).__name__, str(exc)))
-                continue
-            exclusions += dropped
-            chains += rows
-            if entry is not None:
-                entries.append(entry)
+        worker = partial(_curate_path, policy=policy)
+        for outcome in _run_entries(worker, paths, args.workers, out, counts, failures):
+            exclusions += outcome.tables["exclusions"]
+            entry_copies = copies.get(outcome.entry_id, {})
+            chains += [
+                row.model_copy(update={"copy_of": entry_copies.get(row.chain_id)})
+                for row in outcome.tables["chains"]
+            ]
+            entries += outcome.tables["entries"]
 
     for e in exclusions:
         level = "entry" if e.chain_id is None else "chain"
@@ -374,17 +461,21 @@ def _cmd_drop_contained(args: argparse.Namespace) -> None:
 
 
 def _cmd_convert(args: argparse.Namespace) -> None:
-    """Handle `structures convert`: write one mmCIF file as mmCIF or
-    JSON, by the output's suffix."""
+    """Handle `structures convert`: read one mmCIF file through Pandora and
+    write it back as mmCIF."""
 
+    output = Path(args.output)
+    if output.suffix == ".json":
+        print(
+            "structures convert: only mmCIF output is supported (whole-structure "
+            "JSON was removed in 0.9.0)",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     structure, _, status = mmcif_to_structure(args.input)
     if structure is None:
         raise SystemExit(f"structures convert: failed to parse {args.input}: {status}")
-    output = Path(args.output)
-    if output.suffix == ".json":
-        write_json(structure, output)
-    else:
-        structure_to_mmcif(structure, output)
+    structure_to_mmcif(structure, output)
     print(f"converted -> {output}")
 
 
@@ -392,6 +483,30 @@ def _add_structures(p: argparse.ArgumentParser, what: str) -> None:
     """Add the positional `structures` input."""
 
     p.add_argument("structures", help=what)
+
+
+def _workers(value: str) -> int:
+    """argparse type: a whole number of worker processes, at least 1."""
+
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number >= 1, got {value!r}")
+    return n
+
+
+def _add_workers(p: argparse.ArgumentParser) -> None:
+    """Add the --workers option."""
+
+    p.add_argument(
+        "--workers",
+        type=_workers,
+        default=1,
+        help="entries to process in parallel, one process each (default 1); "
+        "the output is the same for any number",
+    )
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -414,6 +529,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     _add_structures(p, anything)
     add_out(p)
     p.add_argument("--policy", required=True, help="canonicalisationPolicy YAML")
+    _add_workers(p)
     p.set_defaults(func=_cmd_canonicalise)
 
     p = commands.add_parser(
@@ -423,6 +539,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     _add_structures(p, anything)
     add_out(p)
     p.add_argument("--policy", required=True, help="DatasetCurationPolicy YAML")
+    _add_workers(p)
     p.set_defaults(func=_cmd_curate)
 
     p = commands.add_parser(
@@ -446,8 +563,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     p = commands.add_parser(
         "convert",
-        help="Convert one mmCIF file to mmCIF or JSON, by the output's suffix.",
+        help="Read one mmCIF file through Pandora and write it back as mmCIF.",
     )
     p.add_argument("input", help="mmCIF file to read")
-    p.add_argument("output", help="file to write (.json for JSON)")
+    p.add_argument("output", help="mmCIF file to write")
     p.set_defaults(func=_cmd_convert)

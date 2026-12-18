@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Literal
+import warnings
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+import gemmi
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 EntityType = Literal["polymer", "non-polymer", "water", "branched"]
 ConnType = Literal["disulf", "covale", "hydrog", "metalc"]
@@ -339,9 +341,22 @@ class SSRecord(BaseModel):
     sheet_strands: list[SheetStrandRecord] = Field(default_factory=list)
 
 
+def _empty_gemmi_structure() -> gemmi.Structure:
+    """A gemmi structure with one empty model: no atoms, but readable."""
+
+    st = gemmi.Structure()
+    st.add_model(gemmi.Model(1))
+    return st
+
+
 class Structure(BaseModel):
     """Pandora's typed mmCIF data model: one parsed structure, with
     everything not promoted to a typed field kept verbatim in `raw`.
+
+    The atoms live in `gemmi_structure` (one model of chains, residues and
+    atoms). A `gemmi.Structure` inside a `Structure` is never changed after
+    the `Structure` is built: code that changes atoms works on a
+    `gemmi_structure.clone()` and returns a new `Structure`.
 
     Attributes:
         entry_id: The structure's PDB/PDBe entry identifier.
@@ -349,22 +364,83 @@ class Structure(BaseModel):
         entities: Every entity (molecule) in the structure.
         asym_units: Every asym unit (chain), mapping chains to
             entities.
-        atoms: Every atom in the structure.
         connections: Every bond/contact connection between atoms.
         assemblies: Every biological/crystallographic assembly.
         secondary_structure: The structure's secondary structure
             elements.
         raw: Every other mmCIF category not promoted to a typed field,
             keyed by category name, preserved verbatim.
+        gemmi_structure: The atoms: one gemmi model holding the chains,
+            residues and atoms. Not serialised.
     """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     entry_id: str
     entry: EntryRecord
     entities: list[EntityRecord] = Field(default_factory=list)
     asym_units: list[AsymRecord] = Field(default_factory=list)
-    atoms: list[AtomSiteRecord] = Field(default_factory=list)
     connections: list[ConnRecord] = Field(default_factory=list)
     assemblies: list[AssemblyRecord] = Field(default_factory=list)
     secondary_structure: SSRecord = Field(default_factory=SSRecord)
     # all non-atom_site cif categories not explicitly modelled above
     raw: dict[str, list[dict[str, str | None]]] = Field(default_factory=dict)
+    gemmi_structure: gemmi.Structure = Field(
+        default_factory=_empty_gemmi_structure, exclude=True, repr=False
+    )
+    # The atoms view, built once per gemmi object (which never changes).
+    _atoms_cache: tuple[gemmi.Structure, list[AtomSiteRecord]] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _atoms_to_gemmi(cls, data: Any) -> Any:
+        """Accept `atoms=[AtomSiteRecord, ...]` and store them in gemmi."""
+
+        if isinstance(data, dict) and "atoms" in data:
+            from pandora.schemas._gemmi_atoms import gemmi_from_atoms
+
+            data = dict(data)
+            atoms = [
+                a if isinstance(a, AtomSiteRecord) else AtomSiteRecord.model_validate(a)
+                for a in data.pop("atoms")
+            ]
+            data["gemmi_structure"] = gemmi_from_atoms(atoms, data.get("entry_id", ""))
+        return data
+
+    @property
+    def atoms(self) -> list[AtomSiteRecord]:
+        """Every atom as an `AtomSiteRecord`, built from `gemmi_structure`
+        on first access (O(atoms)). Returns a new list each time.
+
+        Deprecated: walk `gemmi_structure` instead. This view will be
+        removed.
+        """
+
+        from pandora.schemas._gemmi_atoms import atoms_from_gemmi
+
+        warnings.warn(
+            "Structure.atoms is deprecated and will be removed; use Structure.gemmi_structure",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+        cache = self._atoms_cache
+        if cache is None or cache[0] is not self.gemmi_structure:
+            cache = (self.gemmi_structure, atoms_from_gemmi(self.gemmi_structure))
+            self._atoms_cache = cache
+        return list(cache[1])
+
+    def model_copy(self, *, update: dict[str, Any] | None = None, deep: bool = False) -> Structure:
+        """Copy of this structure with `update` applied (see pydantic).
+
+        Raises:
+            ValueError: If `update` sets `atoms`, which is a view: pass
+                `gemmi_structure=gemmi_from_atoms(atoms, entry_id)` instead.
+        """
+
+        if update and "atoms" in update:
+            raise ValueError(
+                "Structure.atoms is a view of gemmi_structure; update "
+                "gemmi_structure=gemmi_from_atoms(atoms, entry_id) instead"
+            )
+        return super().model_copy(update=update, deep=deep)

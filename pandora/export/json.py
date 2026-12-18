@@ -4,13 +4,16 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from pandora.schemas.structure import Structure
+
 
 def write_json(model: BaseModel, path: str | Path) -> Path:
     """Write any Pandora pydantic model to disk as pretty-printed JSON.
 
     Covers every stage that returns a single model — canonicalisation
     provenance/mappings, MetadataRecord, AnnotationLayer,
-    ProvenanceBundle, etc.
+    ProvenanceBundle, etc. — except a whole `Structure`, whose atoms
+    only mmCIF carries: write it with `structure_to_mmcif()`.
 
     Args:
         model: The pydantic model instance to write.
@@ -19,7 +22,16 @@ def write_json(model: BaseModel, path: str | Path) -> Path:
 
     Returns:
         The resolved `Path` the JSON was written to.
+
+    Raises:
+        TypeError: `model` is a `Structure`.
     """
+
+    if isinstance(model, Structure):
+        raise TypeError(
+            "write_json does not write a whole Structure (its atoms would be "
+            "lost); use structure_to_mmcif"
+        )
 
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

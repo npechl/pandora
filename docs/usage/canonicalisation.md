@@ -157,7 +157,8 @@ An empty `canonicalisationPolicy` isn't a no-op: several rule groups default to 
             ),
         )
         canonical, mappings, _ = canonicalise_structure(structure, policy)
-        seq_ids = sorted({a.label_seq_id for a in canonical.atoms if a.label_asym_id == "A"})
+        model = canonical.gemmi_structure[0]
+        seq_ids = sorted({r.label_seq for c in model for r in c if r.subchain == "A"})
         print(f"{strategy}: first {seq_ids[:3]}, last {seq_ids[-1]}")
 
     item = mappings.residue_number_mapping.items[0]
@@ -245,7 +246,8 @@ An empty `canonicalisationPolicy` isn't a no-op: several rule groups default to 
             altloc_rules=altloc_rules,
         )
         canonical, mappings, _ = canonicalise_structure(structure, policy)
-        atoms = [a for a in canonical.atoms if a.label_seq_id == 35]
+        model = canonical.gemmi_structure[0]
+        atoms = [a for c in model for r in c if r.label_seq == 35 for a in r]
         print(f"{altloc_rules.strategy}: {len(atoms)} atoms in residue 35")
         for item in mappings.altloc_selection_mapping.items:
             print(
@@ -354,8 +356,9 @@ In 13dg below, the asymmetric unit holds two copies of the complex: assembly 1 i
       strategy: standardize_biological_assembly
     EOF
     pandora structures canonicalise raw/ canonical/ --policy policy.yaml --table-format jsonl
-    pandora structures convert canonical/structures/3d/13dg.cif 13dg.json
-    jq -c '[.asym_units[].id]' 13dg.json
+    python -c 'import gemmi
+    st = gemmi.read_structure("canonical/structures/3d/13dg.cif")
+    print(sorted({r.subchain for c in st[0] for r in c}))'
     jq -r 'select(.entry_id=="13DG") | .assembly_mapping.items[].chain_copies[:2][]
       | "\(.canonical_chain_id) = chain \(.source_chain_id)"
         + " under operator \(.operator_id)"' \
@@ -364,8 +367,7 @@ In 13dg below, the asymmetric unit holds two copies of the complex: assembly 1 i
 
     ```text
     canonicalised 1 structures -> canonical
-    exported -> 13dg.json
-    ["A","A-2","A-3","B","B-2","B-3","C","C-2","C-3","D","D-2","D-3"]
+    ['A', 'A-2', 'A-3', 'B', 'B-2', 'B-3', 'C', 'C-2', 'C-3', 'D', 'D-2', 'D-3']
     A-2 = chain A under operator 2
     A-3 = chain A under operator 3
     ```
@@ -479,7 +481,8 @@ In 13dg below, the asymmetric unit holds two copies of the complex: assembly 1 i
 
 
     def residues(structure, chain: str) -> int:
-        return len({a.label_seq_id for a in structure.atoms if a.label_asym_id == chain})
+        model = structure.gemmi_structure[0]
+        return len({r.label_seq for c in model for r in c if r.subchain == chain})
 
 
     def canonicalise(structure, rules: MissingDataRules):
@@ -551,23 +554,27 @@ In 13dg below, the asymmetric unit holds two copies of the complex: assembly 1 i
     EOF
     pandora structures canonicalise raw/ drop/ --policy drop.yaml --table-format jsonl
     pandora structures canonicalise raw/ truncate/ --policy truncate.yaml --table-format jsonl
-    pandora structures convert drop/structures/a0/1a08.cif 1a08.json
-    pandora structures convert truncate/structures/0m/10mv.cif 10mv.json
     # residues left in 1a08 chain B, then in 10mv chain A
-    jq '[.atoms[] | select(.label_asym_id == "B") | .label_seq_id] | unique | length' 1a08.json
-    jq '[.atoms[] | select(.label_asym_id == "A") | .label_seq_id] | unique | length' 10mv.json
+    python - <<'EOF'
+    import gemmi
+
+    for path, chain in [
+        ("drop/structures/a0/1a08.cif", "B"),
+        ("truncate/structures/0m/10mv.cif", "A"),
+    ]:
+        st = gemmi.read_structure(path)
+        print(len({r.label_seq for c in st[0] for r in c if r.subchain == chain}))
+    EOF
     ```
 
     ```text
     canonicalised 2 structures -> drop
     canonicalised 2 structures -> truncate
-    exported -> 1a08.json
-    exported -> 10mv.json
     2
     118
     ```
 
-    `pandora structures convert` writes a structure as JSON, which is the easiest way to count what is left from the shell.
+    gemmi, which Pandora is built on, reads the written mmCIF files directly; it's the easiest way to count what is left from the shell.
 
 To measure how much of each chain is missing against SEQRES, without changing the structure, use [`chain_completeness()`](datasets.md#inspect-chain-completeness).
 
@@ -601,20 +608,18 @@ To measure how much of each chain is missing against SEQRES, without changing th
         ligand_rules=LigandRules(strategy="filter", keep_waters=False, keep_ions=False),
     )
     canonical, _, _ = canonicalise_structure(structure, policy)
-    print("in the policy:", len(structure.atoms), "->", len(canonical.atoms))
+    n_atoms = structure.gemmi_structure[0].count_atom_sites()
+    print("in the policy:", n_atoms, "->", canonical.gemmi_structure[0].count_atom_sites())
     kept = sorted({names[u.entity_id] for u in canonical.asym_units})
     print("  kept:", kept)
 
     # The same filter on its own, without the rest of canonicalisation.
-    atoms, asym_units = filter_ligands(
-        list(structure.atoms),
-        list(structure.asym_units),
-        structure.entities,
+    filtered = filter_ligands(
+        structure,
         LigandRules(strategy="filter", keep_waters=False, keep_ions=True),
         DiagnosticBundle(),
-        structure.entry_id,
     )
-    print("filter_ligands, keep ions:", len(structure.atoms), "->", len(atoms))
+    print("filter_ligands, keep ions:", n_atoms, "->", filtered.gemmi_structure[0].count_atom_sites())
     ```
 
     ```text
@@ -637,15 +642,13 @@ To measure how much of each chain is missing against SEQRES, without changing th
       keep_ions: false
     EOF
     pandora structures canonicalise raw/ canonical/ --policy policy.yaml --table-format jsonl
-    pandora structures convert raw/104m.cif before.json
-    pandora structures convert canonical/structures/04/104m.cif after.json
-    jq '.atoms | length' before.json after.json
+    for f in raw/104m.cif canonical/structures/04/104m.cif; do
+      python -c 'import gemmi, sys; print(gemmi.read_structure(sys.argv[1])[0].count_atom_sites())' "$f"
+    done
     ```
 
     ```text
     canonicalised 1 structures -> canonical
-    exported -> before.json
-    exported -> after.json
     1450
     1266
     ```

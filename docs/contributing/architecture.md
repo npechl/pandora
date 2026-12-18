@@ -19,7 +19,12 @@ signatures and docstrings, see [Functions](../reference/functions.md).
 ## Functions and the models they move
 
 Every function below is pure: it takes a `Structure` (or another typed
-model) in and returns a new one, never mutating its input. Types are
+model) in and returns a new one, never mutating its input. A `Structure`
+keeps its atoms in `gemmi_structure`, a one-model `gemmi.Structure` that
+is never changed once the `Structure` is built: functions that change
+atoms work on a clone, and per-atom work stays in gemmi's C++ while
+Pandora's rules loop over residues. `Structure.atoms` is a deprecated
+view of them as `AtomSiteRecord`s. Types are
 narrowed for readability — optional/keyword arguments and provenance-only
 parameters are omitted; follow a function's link in
 [Functions](../reference/functions.md) for the exact signature. Every
@@ -53,7 +58,7 @@ reading/writing the same types as files instead of in-memory objects — see
 |---|---|---|
 | `canonicalise_structure()` | `Structure`, [`canonicalisationPolicy`](#canonicalisation-policy) | `(Structure, CanonicalMappings, canonicalisationProvenance)` |
 | `chain_copy_records()` | canonical `Structure`, `CanonicalMappings` | `list[ChainCopyRecord]`, one per symmetry-copy chain still in the structure (mmCIF has no field for it) |
-| `filter_ligands()` | `atoms`, `asym_units`, `entities`, `LigandRules` | `(atoms, asym_units)` filtered — one of `canonicalise_structure()`'s nine internal rule steps, also callable on its own |
+| `filter_ligands()` | `Structure`, `LigandRules`, `DiagnosticBundle` | `Structure` with ligand atoms and `asym_units` filtered — one of `canonicalise_structure()`'s nine internal rule steps, also callable on its own |
 
 ### Metadata
 

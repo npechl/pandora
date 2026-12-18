@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from pandora._gemmi import iter_residues
 from pandora.canonicalisation.missing_data import (
+    _NUCLEIC_BACKBONE,
     _PROTEIN_BACKBONE,
     _backbone_by_entity,
 )
@@ -10,6 +12,8 @@ from pandora.canonicalisation.modified_residues import STANDARD_RESIDUES
 from pandora.schemas.common import Diagnostic, DiagnosticBundle
 from pandora.schemas.dataset import ChainCompleteness, MissingResidueDefinition
 from pandora.schemas.structure import Structure
+
+_BACKBONE_NAMES = _PROTEIN_BACKBONE | _NUCLEIC_BACKBONE
 
 
 def _seqres_by_entity(structure: Structure) -> dict[str, dict[int, set[str]]]:
@@ -49,15 +53,18 @@ def _present_positions(
     backbone_by_entity = _backbone_by_entity(structure.entities)
     polymer_entities = {e.id for e in structure.entities if e.type == "polymer"}
 
-    # chain -> seq_id -> (comp_id, atom names)
+    # chain -> seq_id -> (comp_id, backbone atom names present); find_atom
+    # keeps the per-atom work in gemmi.
     residues: dict[str, dict[int, tuple[str, set[str]]]] = defaultdict(dict)
-    for a in structure.atoms:
-        if a.label_seq_id is None:
+    for _, residue in iter_residues(structure.gemmi_structure):
+        if residue.label_seq is None or not len(residue):
             continue
-        chain = residues[a.label_asym_id]
-        if a.label_seq_id not in chain:
-            chain[a.label_seq_id] = (a.label_comp_id, set())
-        chain[a.label_seq_id][1].add(a.label_atom_id)
+        chain = residues[residue.subchain]
+        if residue.label_seq not in chain:
+            chain[residue.label_seq] = (residue.name, set())
+        chain[residue.label_seq][1].update(
+            name for name in _BACKBONE_NAMES if residue.find_atom(name, "*") is not None
+        )
 
     measured: dict[str, tuple[int, list[int]]] = {}
     for asym in structure.asym_units:

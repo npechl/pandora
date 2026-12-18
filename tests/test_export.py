@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import gemmi
 import pytest
 
 from pandora.canonicalisation import canonicalise_structure
@@ -12,6 +13,7 @@ from pandora.export import (
     write_records,
 )
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AssemblyRules,
     ChainCopyRecord,
@@ -26,6 +28,7 @@ from pandora.schemas.canonicalisation import (
 )
 from pandora.schemas.dataset import ChainRecord, DatasetChainRecord
 from pandora.schemas.provenance import CanonicalisationEntryRecord
+from pandora.schemas.structure import Structure
 
 MMCIF_DIR = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif"
 MMCIF_PATH = MMCIF_DIR / "ay" / "1ayi.cif"
@@ -39,7 +42,9 @@ def test_structure_to_mmcif_round_trips_core_fields(tmp_path):
 
     assert status in ("success", "warning")
     assert reparsed.entry_id == structure.entry_id
-    assert len(reparsed.atoms) == len(structure.atoms)
+    assert len(atoms_from_gemmi(reparsed.gemmi_structure)) == len(
+        atoms_from_gemmi(structure.gemmi_structure)
+    )
     assert {e.id for e in reparsed.entities} == {e.id for e in structure.entities}
     assert len(reparsed.assemblies) == len(structure.assemblies)
 
@@ -57,15 +62,17 @@ def test_structure_to_mmcif_keeps_real_struct_conn(tmp_path):
 
 def test_export_chain_mmcif_keeps_only_that_chain(tmp_path):
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    all_chain_ids = {a.label_asym_id for a in structure.atoms}
+    all_chain_ids = {a.label_asym_id for a in atoms_from_gemmi(structure.gemmi_structure)}
     assert "B" in all_chain_ids and len(all_chain_ids) > 1
 
     out_path = export_chain_mmcif(structure, "B", tmp_path / "1ayi_B.cif")
     reparsed, _, status = mmcif_to_structure(str(out_path))
 
     assert status in ("success", "warning")
-    assert {a.label_asym_id for a in reparsed.atoms} == {"B"}
-    assert len(reparsed.atoms) == sum(1 for a in structure.atoms if a.label_asym_id == "B")
+    assert {a.label_asym_id for a in atoms_from_gemmi(reparsed.gemmi_structure)} == {"B"}
+    assert len(atoms_from_gemmi(reparsed.gemmi_structure)) == sum(
+        1 for a in atoms_from_gemmi(structure.gemmi_structure) if a.label_asym_id == "B"
+    )
 
 
 def test_write_json_round_trips(tmp_path):
@@ -218,7 +225,9 @@ def test_write_fasta_strips_whitespace(tmp_path):
 
 def test_structure_to_mmcif_refuses_structure_without_atoms(tmp_path):
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    empty = structure.model_copy(update={"atoms": []})
+    empty = structure.model_copy(
+        update={"gemmi_structure": gemmi_from_atoms([], structure.entry_id)}
+    )
 
     with pytest.raises(ValueError, match="no atoms"):
         structure_to_mmcif(empty, tmp_path / "empty.cif")
@@ -281,3 +290,90 @@ def test_structure_to_mmcif_writes_single_row_categories_as_pairs(tmp_path):
     assert "_entry.id 1AYI\n" in text
     assert "loop_\n_entry.id" not in text
     assert "loop_\n_atom_site.group_PDB" in text
+
+
+_NULLS = {".", "?"}
+
+
+def _cell(value: object) -> object:
+    """A written or record value, compared loosely: nulls as None, numbers
+    as floats."""
+
+    text = "?" if value is None else str(value)
+    if text in _NULLS:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return text.strip("'\"")
+
+
+@pytest.mark.parametrize("entry", ["104m", "1a2c", "10mv"])
+def test_atom_site_written_from_gemmi_matches_records(tmp_path, entry):
+    from pandora.export.mmcif import _ATOM_SITE_FIELDS
+
+    structure, _, _ = mmcif_to_structure(
+        str(
+            Path(__file__).parent.parent
+            / "datasets"
+            / "dev"
+            / "mmcif"
+            / entry[1:3]
+            / f"{entry}.cif"
+        )
+    )
+    path = structure_to_mmcif(structure, tmp_path / "out.cif")
+    table = gemmi.cif.read(str(path)).sole_block().find_mmcif_category("_atom_site.")
+    tags = [t.removeprefix("_atom_site.") for t in table.tags]
+    assert set(_ATOM_SITE_FIELDS) <= set(tags)
+    atoms = atoms_from_gemmi(structure.gemmi_structure)
+    assert len(table) == len(atoms)
+    # gemmi numbers atoms 1..n (unique, unlike copied assembly chains'
+    # source ids) and writes element symbols in upper case, as the PDB does.
+    assert [int(row[tags.index("id")]) for row in table] == list(range(1, len(atoms) + 1))
+    for row, atom in zip(table, atoms):
+        for field in _ATOM_SITE_FIELDS:
+            if field == "id":
+                continue
+            written, expected = _cell(row[tags.index(field)]), _cell(getattr(atom, field))
+            if field == "type_symbol":
+                written, expected = written.upper(), expected.upper()
+            if isinstance(expected, float) and isinstance(written, float):
+                assert written == pytest.approx(expected, abs=1e-3), (field, atom.id)
+            else:
+                assert written == expected, (field, atom.id)
+
+
+def test_structure_to_mmcif_does_not_read_atoms_view(tmp_path, monkeypatch):
+    structure, _, _ = mmcif_to_structure(
+        str(Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "04" / "104m.cif")
+    )
+
+    def _no_view(self):
+        raise AssertionError("Structure.atoms read while writing")
+
+    monkeypatch.setattr(Structure, "atoms", property(_no_view))
+    structure_to_mmcif(structure, tmp_path / "out.cif")
+    export_chain_mmcif(structure, "A", tmp_path / "chain.cif")
+
+
+def test_anisotropic_adps_come_only_from_raw(tmp_path):
+    # 10kz has _atom_site_anisotrop. gemmi keeps the ADPs on its atoms, but
+    # the writer emits the category only verbatim from `raw`, so a structure
+    # whose raw copy was dropped (as stale) gets none.
+    structure, _, _ = mmcif_to_structure(str(MMCIF_DIR / "0k" / "10kz.cif"))
+    assert "_atom_site_anisotrop" in structure.raw
+    raw = {k: v for k, v in structure.raw.items() if k != "_atom_site_anisotrop"}
+
+    path = structure_to_mmcif(structure.model_copy(update={"raw": raw}), tmp_path / "out.cif")
+
+    block = gemmi.cif.read(str(path)).sole_block()
+    assert not block.find_mmcif_category("_atom_site_anisotrop.")
+
+
+def test_write_json_refuses_a_structure(tmp_path):
+    structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
+
+    with pytest.raises(TypeError, match="structure_to_mmcif"):
+        write_json(structure, tmp_path / "s.json")
+    assert not (tmp_path / "s.json").exists()

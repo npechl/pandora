@@ -27,6 +27,7 @@ from pandora.canonicalisation.modified_residues import _map_modified_residues
 from pandora.canonicalisation.residues import _normalize_residue_numbering
 from pandora.canonicalisation.validation import _validate
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.canonicalisation import (
     AltlocRules,
     AssemblyChainCopy,
@@ -53,8 +54,10 @@ from pandora.schemas.structure import (
     ConnRecord,
     EntityPolyRecord,
     EntityRecord,
+    EntryRecord,
     SheetStrandRecord,
     SSRecord,
+    Structure,
 )
 
 MMCIF_PATH = Path(__file__).parent.parent / "datasets" / "dev" / "mmcif" / "ay" / "1ayi.cif"
@@ -128,9 +131,16 @@ def test_apply_chain_map_updates_atoms_and_asyms():
     atoms = [_atom(label_asym_id="C")]
     asym_units = [AsymRecord(id="C", entity_id="1", auth_id="C")]
     structure, _, _ = mmcif_to_structure(str(MMCIF_PATH))
-    structure = structure.model_copy(update={"atoms": atoms, "asym_units": asym_units})
+    structure = structure.model_copy(
+        update={
+            "gemmi_structure": gemmi_from_atoms(atoms, structure.entry_id),
+            "asym_units": asym_units,
+        }
+    )
 
-    new_atoms, new_asyms, _ = _apply_chain_map(atoms, asym_units, structure, {"C": "A"})
+    st = gemmi_from_atoms(atoms, "test")
+    new_asyms, _ = _apply_chain_map(st, asym_units, structure, {"C": "A"})
+    new_atoms = atoms_from_gemmi(st)
 
     assert new_atoms[0].label_asym_id == "A"
     assert new_asyms[0].id == "A"
@@ -145,19 +155,24 @@ def test_renumber_gives_each_distinct_residue_sequential_ids():
         _atom(id=2, label_seq_id=5, auth_seq_id="5", atom_id="CA"),
         _atom(id=3, label_seq_id=9, auth_seq_id="9", atom_id="N"),
     ]
-    result, mapping = _normalize_residue_numbering(
-        atoms, {}, "renumber", preserve_insertion_codes=True, record=True
+    st = gemmi_from_atoms(atoms, "test")
+    mapping = _normalize_residue_numbering(
+        st, {}, "renumber", preserve_insertion_codes=True, record=True
     )
+    result = atoms_from_gemmi(st)
 
     assert [a.label_seq_id for a in result] == [1, 1, 2]
     assert len(mapping.items) == 2
 
 
-def test_use_auth_seq_parses_digits_from_auth_seq_id():
-    atoms = [_atom(label_seq_id=1, auth_seq_id="42A")]
-    result, _ = _normalize_residue_numbering(
-        atoms, {}, "use_auth_seq", preserve_insertion_codes=False, record=False
+def test_use_auth_seq_takes_auth_number_and_drops_insertion_code():
+    # Residue 42A: auth number 42, insertion code A.
+    atoms = [_atom(label_seq_id=1, auth_seq_id="42", ins_code="A")]
+    st = gemmi_from_atoms(atoms, "test")
+    _normalize_residue_numbering(
+        st, {}, "use_auth_seq", preserve_insertion_codes=False, record=False
     )
+    result = atoms_from_gemmi(st)
 
     assert result[0].label_seq_id == 42
     assert result[0].pdbx_PDB_ins_code is None
@@ -165,21 +180,23 @@ def test_use_auth_seq_parses_digits_from_auth_seq_id():
 
 def test_renumbering_leaves_ligands_without_seq_id():
     structure = _load("10tm")  # CLR ligands have no label_seq_id
-    ligand_ids = {a.id for a in structure.atoms if a.label_seq_id is None}
+    ligand_ids = {
+        a.id for a in atoms_from_gemmi(structure.gemmi_structure) if a.label_seq_id is None
+    }
     assert ligand_ids
     for strategy in ("renumber", "use_auth_seq"):
-        result, mapping = _normalize_residue_numbering(
-            structure.atoms, {}, strategy, True, record=True
-        )
+        st = structure.gemmi_structure.clone()
+        mapping = _normalize_residue_numbering(st, {}, strategy, True, record=True)
+        result = atoms_from_gemmi(st)
         assert {a.id for a in result if a.label_seq_id is None} == ligand_ids
         assert all(i.original_seq_id is not None for i in mapping.items)
 
 
 def test_preserve_drops_insertion_codes_when_not_requested():
     atoms = [_atom(ins_code="A")]
-    result, _ = _normalize_residue_numbering(
-        atoms, {}, "preserve", preserve_insertion_codes=False, record=False
-    )
+    st = gemmi_from_atoms(atoms, "test")
+    _normalize_residue_numbering(st, {}, "preserve", preserve_insertion_codes=False, record=False)
+    result = atoms_from_gemmi(st)
 
     assert result[0].pdbx_PDB_ins_code is None
 
@@ -194,7 +211,9 @@ def test_select_best_occupancy_keeps_higher_occupancy_atom():
     ]
     rules = AltlocRules(strategy="select_best_occupancy")
 
-    result, mapping = _resolve_altlocs(atoms, rules)
+    st = gemmi_from_atoms(atoms, "test")
+    mapping = _resolve_altlocs(st, rules)
+    result = atoms_from_gemmi(st)
 
     assert len(result) == 1
     assert result[0].id == 2
@@ -241,7 +260,9 @@ def test_altloc_resolution_does_not_merge_distinct_hetatm_residues():
     ]
     rules = AltlocRules(strategy="select_best_occupancy")
 
-    result, _ = _resolve_altlocs(atoms, rules)
+    st = gemmi_from_atoms(atoms, "test")
+    _resolve_altlocs(st, rules)
+    result = atoms_from_gemmi(st)
 
     assert {a.auth_seq_id for a in result} == {"101", "102"}
     assert len(result) == 2
@@ -276,7 +297,9 @@ def test_altloc_resolution_picks_a_winner_for_compositional_disorder():
     ]
     rules = AltlocRules(strategy="select_best_occupancy")
 
-    result, mapping = _resolve_altlocs(atoms, rules)
+    st = gemmi_from_atoms(atoms, "test")
+    mapping = _resolve_altlocs(st, rules)
+    result = atoms_from_gemmi(st)
 
     assert len(result) == 1
     assert result[0].label_comp_id == "FVA"
@@ -301,7 +324,9 @@ def test_drop_partial_residue_removes_residue_missing_backbone_atoms():
     diagnostics = DiagnosticBundle()
     rules = MissingAtomsRules(strategy="drop_partial_residue")
 
-    result = _handle_missing_atoms(atoms, rules, diagnostics, "test", [])
+    st = gemmi_from_atoms(atoms, "test")
+    _handle_missing_atoms(st, rules, diagnostics, "test", [])
+    result = atoms_from_gemmi(st)
 
     assert {a.label_seq_id for a in result} == {2}
     assert diagnostics.warnings
@@ -331,7 +356,9 @@ def test_missing_atoms_does_not_collide_distinct_hetatm_residues():
     diagnostics = DiagnosticBundle()
     rules = MissingAtomsRules(strategy="drop_partial_residue")
 
-    result = _handle_missing_atoms(atoms, rules, diagnostics, "test", [])
+    st = gemmi_from_atoms(atoms, "test")
+    _handle_missing_atoms(st, rules, diagnostics, "test", [])
+    result = atoms_from_gemmi(st)
 
     # Neither is a polymer ATOM record, so nothing should be dropped or
     # flagged regardless of grouping.
@@ -349,7 +376,9 @@ def test_drop_chain_segment_removes_chain_with_a_gap():
     diagnostics = DiagnosticBundle()
     rules = MissingResiduesRules(strategy="drop_chain_segment")
 
-    result = _handle_missing_residues(atoms, rules, diagnostics, "test")
+    st = gemmi_from_atoms(atoms, "test")
+    _handle_missing_residues(st, rules, diagnostics, "test")
+    result = atoms_from_gemmi(st)
 
     assert {a.label_asym_id for a in result} == {"B"}
 
@@ -365,7 +394,9 @@ def test_incomplete_chains_truncate_keeps_longest_contiguous_run():
     asym_units = [AsymRecord(id="A", entity_id="1")]
     rules = IncompleteChainRules(strategy="truncate_to_complete_regions")
 
-    result, _ = _handle_incomplete_chains(atoms, asym_units, rules)
+    st = gemmi_from_atoms(atoms, "test")
+    _handle_incomplete_chains(st, asym_units, rules)
+    result = atoms_from_gemmi(st)
 
     assert {a.label_seq_id for a in result} == {5, 6, 7}
 
@@ -383,7 +414,7 @@ def test_drop_emptied_records_reports_emptied_chains():
     diagnostics = DiagnosticBundle()
 
     kept_asyms, kept_entities = _drop_emptied_records(
-        atoms, asym_units, entities, diagnostics, "TEST"
+        gemmi_from_atoms(atoms, "TEST"), asym_units, entities, diagnostics, "TEST"
     )
 
     assert [u.id for u in kept_asyms] == ["A"]
@@ -425,11 +456,17 @@ def test_canonicalise_structure_drops_asyms_and_entities_without_atoms(entry_id,
     canonical, _, _ = canonicalise_structure(structure, policy)
 
     assert len(canonical.entities) < len(structure.entities)
-    assert {u.id for u in canonical.asym_units} == {a.label_asym_id for a in canonical.atoms}
-    assert {e.id for e in canonical.entities} == {a.label_entity_id for a in canonical.atoms}
+    assert {u.id for u in canonical.asym_units} == {
+        a.label_asym_id for a in atoms_from_gemmi(canonical.gemmi_structure)
+    }
+    assert {e.id for e in canonical.entities} == {
+        a.label_entity_id for a in atoms_from_gemmi(canonical.gemmi_structure)
+    }
 
 
 # validation --------------------------------------------------------------
+
+_ASYM_A = [AsymRecord(id="A", entity_id="1")]
 
 
 def test_validate_does_not_flag_a_normal_multi_atom_residue():
@@ -439,7 +476,9 @@ def test_validate_does_not_flag_a_normal_multi_atom_residue():
     ]
     diagnostics = DiagnosticBundle()
 
-    status = _validate(atoms, [], ValidationRules(), diagnostics, "test")
+    status = _validate(
+        gemmi_from_atoms(atoms, "test"), _ASYM_A, ValidationRules(), diagnostics, "test"
+    )
 
     assert status == "success"
     assert not diagnostics.errors
@@ -456,7 +495,7 @@ def test_validate_flags_a_genuine_residue_number_collision_once():
     diagnostics = DiagnosticBundle()
     rules = ValidationRules(fail_on_unresolved_issues=False)
 
-    status = _validate(atoms, [], rules, diagnostics, "test")
+    status = _validate(gemmi_from_atoms(atoms, "test"), _ASYM_A, rules, diagnostics, "test")
 
     assert status == "warning"
     assert len(diagnostics.errors) == 1
@@ -471,9 +510,29 @@ def test_validate_fails_when_fail_on_unresolved_issues():
     diagnostics = DiagnosticBundle()
     rules = ValidationRules(fail_on_unresolved_issues=True)
 
-    status = _validate(atoms, [], rules, diagnostics, "test")
+    status = _validate(gemmi_from_atoms(atoms, "test"), [], rules, diagnostics, "test")
 
     assert status == "failed"
+
+
+def test_validate_flags_residues_that_disagree_with_asym_units():
+    # Residue in a subchain with no asym unit, and one whose entity differs
+    # from its asym unit's: the gemmi residues and the records disagree.
+    atoms = [
+        _atom(id=1, label_seq_id=1, label_asym_id="A", entity_id="1"),
+        _atom(id=2, label_seq_id=1, label_asym_id="B", entity_id="1"),
+        _atom(id=3, label_seq_id=1, label_asym_id="C", entity_id="1"),
+    ]
+    asyms = [AsymRecord(id="A", entity_id="1"), AsymRecord(id="C", entity_id="2")]
+    diagnostics = DiagnosticBundle()
+    rules = ValidationRules(fail_on_unresolved_issues=False)
+
+    _validate(gemmi_from_atoms(atoms, "test"), asyms, rules, diagnostics, "test")
+
+    mismatches = [e for e in diagnostics.errors if e.code == "RECORD_MISMATCH"]
+    assert len(mismatches) == 2
+    assert "B" in mismatches[0].message
+    assert "C" in mismatches[1].message
 
 
 def test_validate_strict_promotes_warnings_to_errors():
@@ -481,7 +540,7 @@ def test_validate_strict_promotes_warnings_to_errors():
     diagnostics.warnings.append(Diagnostic(code="SOME_WARNING", severity="warning", message="x"))
     rules = ValidationRules(strictness="strict", fail_on_unresolved_issues=True)
 
-    status = _validate([], [], rules, diagnostics, "test")
+    status = _validate(gemmi_from_atoms([], "test"), [], rules, diagnostics, "test")
 
     assert status == "failed"
     assert any(e.code == "SOME_WARNING" for e in diagnostics.errors)
@@ -513,9 +572,11 @@ def test_merge_equivalent_entities_by_canonical_sequence():
     ]
     rules = EntityRules(strategy="merge_equivalent_entities")
 
-    new_entities, new_asyms, new_atoms, mapping, _ = _normalize_entities(
-        entities, asym_units, atoms, rules, record=True
+    st = gemmi_from_atoms(atoms, "test")
+    new_entities, new_asyms, mapping, _ = _normalize_entities(
+        entities, asym_units, st, rules, record=True
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert len(new_entities) == 1
     assert {a.entity_id for a in new_asyms} == {new_entities[0].id}
@@ -549,7 +610,15 @@ def testfilter_ligands_drops_waters_when_keep_waters_false():
     rules = LigandRules(strategy="filter", keep_waters=False)
     diagnostics = DiagnosticBundle()
 
-    new_atoms, new_asyms = filter_ligands(atoms, asym_units, entities, rules, diagnostics, "test")
+    structure = Structure(
+        entry_id="test",
+        entry=EntryRecord(id="test"),
+        entities=entities,
+        asym_units=asym_units,
+        atoms=atoms,
+    )
+    filtered = filter_ligands(structure, rules, diagnostics)
+    new_atoms, new_asyms = atoms_from_gemmi(filtered.gemmi_structure), filtered.asym_units
 
     assert {a.label_asym_id for a in new_atoms} == {"A"}
     assert {a.id for a in new_asyms} == {"A"}
@@ -578,7 +647,14 @@ def testfilter_ligands_annotate_only_removes_but_records_diagnostic():
     rules = LigandRules(strategy="annotate_only")
     diagnostics = DiagnosticBundle()
 
-    new_atoms, new_asyms = filter_ligands(atoms, asym_units, entities, rules, diagnostics, "test")
+    structure = Structure(
+        entry_id="test",
+        entry=EntryRecord(id="test"),
+        entities=entities,
+        asym_units=asym_units,
+        atoms=atoms,
+    )
+    new_atoms = atoms_from_gemmi(filter_ligands(structure, rules, diagnostics).gemmi_structure)
 
     assert {a.label_asym_id for a in new_atoms} == {"A"}
     assert diagnostics.warnings[0].code == "LIGAND_ANNOTATED_ONLY"
@@ -594,9 +670,10 @@ def test_select_first_assembly_keeps_only_the_first():
     rules = AssemblyRules(strategy="select_first_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, _, _, _, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms([], "test")
+    result, _, _, _, _ = _normalize_assemblies(
         assemblies,
-        [],
+        st,
         [],
         [],
         SSRecord(),
@@ -616,9 +693,10 @@ def test_standardize_biological_assembly_noop_without_assemblies():
     atoms = [_atom(label_asym_id="A")]
     asym_units = [AsymRecord(id="A", entity_id="1")]
 
-    result, new_atoms, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
         [],
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -628,6 +706,7 @@ def test_standardize_biological_assembly_noop_without_assemblies():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert result == []
     assert new_atoms == atoms
@@ -663,9 +742,10 @@ def test_standardize_biological_assembly_identity_only_is_unchanged():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, new_atoms, new_asyms, _, _, mapping = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, _, _, mapping = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -675,6 +755,7 @@ def test_standardize_biological_assembly_identity_only_is_unchanged():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert [a.label_asym_id for a in new_atoms] == ["A"]
     assert [a.id for a in new_asyms] == ["A"]
@@ -710,9 +791,10 @@ def test_standardize_biological_assembly_expands_symmetry_copy():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    result, new_atoms, new_asyms, _, _, mapping = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    result, new_asyms, _, _, mapping = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         SSRecord(),
@@ -722,6 +804,7 @@ def test_standardize_biological_assembly_expands_symmetry_copy():
         diagnostics,
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     # The generator lists A under operator 2 only, so the untransformed A
     # isn't part of the assembly.
@@ -805,9 +888,10 @@ def test_standardize_biological_assembly_drops_chains_outside_assembly():
         end_label_seq_id=5,
     )
 
-    _, new_atoms, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, new_asyms, new_conns, new_ss, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(conf_records=[helix_b]),
@@ -817,6 +901,7 @@ def test_standardize_biological_assembly_drops_chains_outside_assembly():
         DiagnosticBundle(),
         "test",
     )
+    new_atoms = atoms_from_gemmi(st)
 
     assert [a.label_asym_id for a in new_atoms] == ["A"]
     assert [a.id for a in new_asyms] == ["A"]
@@ -841,9 +926,10 @@ def test_standardize_biological_assembly_expands_intra_chain_connection():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -883,9 +969,10 @@ def test_standardize_biological_assembly_drops_inter_chain_connection_when_only_
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -922,9 +1009,10 @@ def test_standardize_biological_assembly_expands_inter_chain_connection_when_bot
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, new_conns, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, new_conns, _, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [conn],
         SSRecord(),
@@ -964,9 +1052,10 @@ def test_standardize_biological_assembly_expands_secondary_structure():
     rules = AssemblyRules(strategy="standardize_biological_assembly")
     diagnostics = DiagnosticBundle()
 
-    _, _, _, _, new_ss, _ = _normalize_assemblies(
+    st = gemmi_from_atoms(atoms, "test")
+    _, _, _, new_ss, _ = _normalize_assemblies(
         assemblies,
-        atoms,
+        st,
         asym_units,
         [],
         ss,
@@ -999,9 +1088,10 @@ def test_standardize_biological_assembly_pdbe_source_falls_back_with_warning():
     )
     diagnostics = DiagnosticBundle()
 
-    result, _, _, _, _, _ = _normalize_assemblies(
+    st = gemmi_from_atoms([], "test")
+    result, _, _, _, _ = _normalize_assemblies(
         assemblies,
-        [],
+        st,
         [],
         [],
         SSRecord(),
@@ -1087,9 +1177,11 @@ def test_canonicalise_structure_raises_on_unresolved_validation_failure():
         a.model_copy(update={"label_seq_id": 1, "label_comp_id": "ALA"})
         if i % 2 == 0
         else a.model_copy(update={"label_seq_id": 1, "label_comp_id": "GLY"})
-        for i, a in enumerate(structure.atoms[:4])
+        for i, a in enumerate(atoms_from_gemmi(structure.gemmi_structure)[:4])
     ]
-    structure = structure.model_copy(update={"atoms": colliding_atoms})
+    structure = structure.model_copy(
+        update={"gemmi_structure": gemmi_from_atoms(colliding_atoms, structure.entry_id)}
+    )
     policy = canonicalisationPolicy(
         policy_id="strict",
         policy_name="strict",
@@ -1134,7 +1226,9 @@ def test_use_auth_chain_id_keeps_ligand_and_water_asym_units_distinct():
     assert asym_ids[0] == "A"
     assert asym_ids[1] == "A-2"
     assert not any("_" in asym_id for asym_id in asym_ids)  # item IDs split on _
-    assert len(canonical.atoms) == len(structure.atoms)
+    assert len(atoms_from_gemmi(canonical.gemmi_structure)) == len(
+        atoms_from_gemmi(structure.gemmi_structure)
+    )
 
 
 def test_filter_ligands_does_not_treat_phosphate_ligand_as_ion():
@@ -1147,14 +1241,7 @@ def test_filter_ligands_does_not_treat_phosphate_ligand_as_ion():
         keep_nonpolymer_ligands=True,
     )
 
-    atoms, _ = filter_ligands(
-        structure.atoms,
-        structure.asym_units,
-        structure.entities,
-        rules,
-        DiagnosticBundle(),
-        structure.entry_id,
-    )
+    atoms = atoms_from_gemmi(filter_ligands(structure, rules, DiagnosticBundle()).gemmi_structure)
 
     het_comp_ids = {a.label_comp_id for a in atoms if a.group_PDB == "HETATM"}
     assert het_comp_ids == {"2GP"}
@@ -1174,7 +1261,7 @@ def test_drop_partial_residue_keeps_complete_nucleotides():
     canonical, _, _ = canonicalise_structure(structure, policy)
 
     def n_dna_atoms(s):
-        return sum(a.label_entity_id in dna_entities for a in s.atoms)
+        return sum(a.label_entity_id in dna_entities for a in atoms_from_gemmi(s.gemmi_structure))
 
     assert n_dna_atoms(structure) > 0
     assert n_dna_atoms(canonical) == n_dna_atoms(structure)
@@ -1194,14 +1281,18 @@ def test_renumber_does_not_hide_sequence_gaps():
 
     canonical, _, _ = canonicalise_structure(structure, policy)
 
-    polymer_chains = {a.label_asym_id for a in canonical.atoms if a.group_PDB == "ATOM"}
+    polymer_chains = {
+        a.label_asym_id
+        for a in atoms_from_gemmi(canonical.gemmi_structure)
+        if a.group_PDB == "ATOM"
+    }
     assert polymer_chains == {"A", "C"}
 
 
 def test_modified_residues_preserved_by_default():
     structure = _load("1b6w")
     canonical, mappings, _ = canonicalise_structure(structure, _lenient_policy())
-    assert any(a.label_comp_id == "MSE" for a in canonical.atoms)
+    assert any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(canonical.gemmi_structure))
     assert mappings.modified_residue_mapping.items == []
 
 
@@ -1210,8 +1301,12 @@ def test_mse_mapped_to_met():
     policy = _lenient_policy(modified_residue_rules=ModifiedResidueRules(strategy="map_to_parent"))
     canonical, mappings, provenance = canonicalise_structure(structure, policy)
 
-    assert not any(a.label_comp_id == "MSE" for a in canonical.atoms)
-    residue_35 = [a for a in canonical.atoms if a.label_asym_id == "A" and a.label_seq_id == 35]
+    assert not any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(canonical.gemmi_structure))
+    residue_35 = [
+        a
+        for a in atoms_from_gemmi(canonical.gemmi_structure)
+        if a.label_asym_id == "A" and a.label_seq_id == 35
+    ]
     assert residue_35
     assert all(a.label_comp_id == "MET" and a.auth_comp_id == "MET" for a in residue_35)
     assert {
@@ -1220,20 +1315,22 @@ def test_mse_mapped_to_met():
     } == {("A", 1, "MSE", "MET"), ("A", 35, "MSE", "MET")}
     assert "modified_residues:map_to_parent" in provenance.transforms
     # input untouched
-    assert any(a.label_comp_id == "MSE" for a in structure.atoms)
+    assert any(a.label_comp_id == "MSE" for a in atoms_from_gemmi(structure.gemmi_structure))
 
 
 def test_mse_selenium_becomes_sulfur_delta():
     se = _atom(label_comp_id="MSE", atom_id="SE").model_copy(
         update={"type_symbol": "SE", "auth_atom_id": "SE"}
     )
-    atoms, mapping = _map_modified_residues(
-        [se],
+    st = gemmi_from_atoms([se], "test")
+    mapping = _map_modified_residues(
+        st,
         [],
         ModifiedResidueRules(strategy="map_to_parent"),
         DiagnosticBundle(),
         "test",
     )
+    atoms = atoms_from_gemmi(st)
     assert atoms[0].label_comp_id == "MET"
     assert atoms[0].label_atom_id == "SD"
     assert atoms[0].auth_atom_id == "SD"
@@ -1245,13 +1342,15 @@ def test_mse_selenium_becomes_sulfur_delta():
 def test_listed_modified_residue_mapped_from_mod_residue_table():
     structure = _load("1a08")
     diagnostics = DiagnosticBundle()
-    atoms, mapping = _map_modified_residues(
-        list(structure.atoms),
+    st = structure.gemmi_structure.clone()
+    mapping = _map_modified_residues(
+        st,
         structure.raw["_pdbx_struct_mod_residue"],
         ModifiedResidueRules(strategy="map_to_parent", comp_ids=["FTY"]),
         diagnostics,
         structure.entry_id,
     )
+    atoms = atoms_from_gemmi(st)
     assert not any(a.label_comp_id == "FTY" for a in atoms)
     assert {(i.chain_id, i.seq_id, i.parent_comp_id) for i in mapping.items} == {
         ("B", 2, "TYR"),
@@ -1265,13 +1364,15 @@ def test_listed_modified_residue_mapped_from_mod_residue_table():
 def test_unmapped_modified_residue_gets_warning_not_guess():
     structure = _load("1a08")
     diagnostics = DiagnosticBundle()
-    atoms, _ = _map_modified_residues(
-        list(structure.atoms),
+    st = structure.gemmi_structure.clone()
+    _ = _map_modified_residues(
+        st,
         structure.raw["_pdbx_struct_mod_residue"],
         ModifiedResidueRules(strategy="map_to_parent", comp_ids=[]),
         diagnostics,
         structure.entry_id,
     )
+    atoms = atoms_from_gemmi(st)
     assert not any(a.label_comp_id == "FTY" for a in atoms)
     assert any(a.label_comp_id == "ACE" for a in atoms)
     unmapped = {
@@ -1290,7 +1391,9 @@ def test_assembly_expansion_keeps_only_assembly_chains():
     source_chains = {u.id.split("-")[0] for u in canonical.asym_units}
     assert source_chains == {"A", "B", "C", "D"}
     assert len(canonical.asym_units) == 12
-    assert {a.label_asym_id for a in canonical.atoms} == {u.id for u in canonical.asym_units}
+    assert {a.label_asym_id for a in atoms_from_gemmi(canonical.gemmi_structure)} == {
+        u.id for u in canonical.asym_units
+    }
     assert canonical.assemblies[0].oligomeric_count == 12
 
 
@@ -1405,7 +1508,10 @@ def test_residue_mapping_records_chain_ids_before_and_after_remap():
     assert ("C", "B") in chain_pairs
     # Each entry must name a residue that exists under its original chain
     # (C has 282 residues, B only 5, so a swapped chain id can't pass).
-    original_residues = {(a.label_asym_id, a.label_seq_id, a.auth_seq_id) for a in structure.atoms}
+    original_residues = {
+        (a.label_asym_id, a.label_seq_id, a.auth_seq_id)
+        for a in atoms_from_gemmi(structure.gemmi_structure)
+    }
     for item in mappings.residue_number_mapping.items:
         assert (item.original_chain_id, item.canonical_chain_id) in chain_pairs
         assert (
@@ -1495,7 +1601,7 @@ def test_no_atoms_left_fails_validation():
 def test_validate_reports_no_atoms_left():
     diagnostics = DiagnosticBundle()
 
-    status = _validate([], [], ValidationRules(), diagnostics, "X")
+    status = _validate(gemmi_from_atoms([], "X"), [], ValidationRules(), diagnostics, "X")
 
     assert status == "failed"
     assert [d.code for d in diagnostics.errors] == ["NO_ATOMS_LEFT"]
@@ -1570,7 +1676,7 @@ def test_estimate_atom_count_expands_assembly():
     assert estimate_atom_count(path, policy) == 1714
     parsed, _, _ = mmcif_to_structure(str(path))
     canon, _, _ = canonicalise_structure(parsed, policy)
-    assert estimate_atom_count(path, policy) == len(canon.atoms)
+    assert estimate_atom_count(path, policy) == len(atoms_from_gemmi(canon.gemmi_structure))
 
 
 def test_estimate_atom_count_sixty_operators():
@@ -1616,7 +1722,7 @@ def test_estimate_atom_count_split_subchain(tmp_path):
     policy = _size_policy("standardize_biological_assembly")
     parsed, _, _ = mmcif_to_structure(str(path))
     canon, _, _ = canonicalise_structure(parsed, policy)
-    assert len(canon.atoms) == 1714
+    assert len(atoms_from_gemmi(canon.gemmi_structure)) == 1714
     assert estimate_atom_count(path, policy) == 1714
 
 
@@ -1625,3 +1731,84 @@ def test_estimate_atom_count_reads_any_extension_as_mmcif(tmp_path):
     shutil.copy(FIXTURES_DIR / "ar" / "1ar2.cif", path)
     policy = _size_policy("standardize_biological_assembly")
     assert estimate_atom_count(path, policy) == 1714
+
+
+# gemmi-backed canonicalisation ---------------------------------------------
+
+
+def test_altloc_compositional_disorder_one_residue_kept():
+    atoms = [
+        _atom(id=1, label_comp_id="FVA", label_alt_id="A", occupancy=0.6, atom_id="N"),
+        _atom(id=2, label_comp_id="FVA", label_alt_id="A", occupancy=0.6, atom_id="CA"),
+        _atom(id=3, label_comp_id="QIL", label_alt_id="B", occupancy=0.4, atom_id="N"),
+        _atom(id=4, label_comp_id="QIL", label_alt_id="B", occupancy=0.4, atom_id="CA"),
+    ]
+    st = gemmi_from_atoms(atoms, "test")
+    diagnostics = DiagnosticBundle()
+
+    _resolve_altlocs(st, AltlocRules(strategy="select_best_occupancy"))
+    _validate(st, [], ValidationRules(fail_on_unresolved_issues=False), diagnostics, "test")
+
+    assert [residue.name for residue in st[0][0]] == ["FVA"]
+    assert all(atom.altloc == "\x00" for atom in st[0][0][0])
+    assert "RESIDUE_NUMBER_COLLISION" not in {d.code for d in diagnostics.errors}
+
+
+def _gemmi_fingerprint(structure: Structure) -> tuple:
+    """Atom count, coordinate sum and subchains of structure's gemmi model."""
+
+    model = structure.gemmi_structure[0]
+    total = sum(a.pos.x + a.pos.y + a.pos.z for c in model for r in c for a in r)
+    subchains = sorted({r.subchain for c in model for r in c})
+    return model.count_atom_sites(), round(total, 6), subchains
+
+
+def test_public_functions_leave_input_gemmi_unchanged():
+    from golden.run import CONFIGS
+
+    from pandora.datasets import curate_structure
+    from pandora.ingestion import load_policy
+    from pandora.metadata import collect_metadata
+    from pandora.schemas.dataset import DatasetCurationPolicy
+
+    canon_path, curation_path = CONFIGS["v21"]
+    canon_policy = load_policy(canon_path, canonicalisationPolicy)
+    curation_policy = load_policy(curation_path, DatasetCurationPolicy)
+    for entry_id in ("13dg", "1bvi"):
+        structure = _load(entry_id)
+        before = _gemmi_fingerprint(structure)
+
+        canonicalise_structure(structure, canon_policy)
+        filter_ligands(
+            structure,
+            LigandRules(strategy="filter", keep_waters=False, keep_ions=False),
+            DiagnosticBundle(),
+        )
+        curate_structure(structure, collect_metadata(structure), curation_policy)
+
+        assert _gemmi_fingerprint(structure) == before, entry_id
+
+
+def test_canonicalise_has_no_atom_list_boundary(monkeypatch):
+    import inspect
+
+    from golden.run import CONFIGS
+
+    from pandora.canonicalisation import canonicalise as canonicalise_module
+    from pandora.ingestion import load_policy
+
+    source = inspect.getsource(canonicalise_module)
+    assert "atoms_from_gemmi" not in source
+    assert "gemmi_from_atoms" not in source
+
+    structure = _load("13dg")
+
+    def _no_atoms(self):
+        raise AssertionError("canonicalise_structure read Structure.atoms")
+
+    monkeypatch.setattr(Structure, "atoms", property(_no_atoms))
+    for canon_path, _ in CONFIGS.values():
+        canonical, _, _ = canonicalise_structure(
+            structure, load_policy(canon_path, canonicalisationPolicy)
+        )
+        assert canonical.gemmi_structure[0].count_atom_sites() > 0

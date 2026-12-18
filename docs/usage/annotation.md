@@ -2,7 +2,7 @@
 
 `pandora.annotations` computes derived structural summaries — nothing
 here is source-backed like [Metadata](metadata.md); every function
-recomputes its result from `Structure.atoms`/`entities` each call. See
+recomputes its result from the structure's atoms (`gemmi_structure`) and entities each call. See
 [Functions](../reference/functions.md#pandora.annotations) for full
 signatures.
 
@@ -334,7 +334,7 @@ There is no join function; these are plain pandas joins. The example uses `1a2c`
 
 
     # Residue counts onto residue records, on Pandora's keys
-    residues = table(extract_residue_records(structure), exclude={"atoms"})
+    residues = table(extract_residue_records(structure), exclude={"atom_names", "coords"})
     counts = table(count_residue_contacts(contacts))
     keys = ["entry_id", "chain_id", "seq_id"]
     joined = residues.merge(counts[[*keys, "value"]], on=keys, how="left")

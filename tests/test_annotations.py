@@ -2,6 +2,7 @@ from collections import Counter
 from itertools import combinations
 from pathlib import Path
 
+import gemmi
 import pytest
 from pydantic import ValidationError
 
@@ -23,6 +24,7 @@ from pandora.annotations.filters import (
 from pandora.annotations.layers import check_layer_columns, resolve_layer_rows
 from pandora.datasets import extract_interface_records
 from pandora.parsing import mmcif_to_structure
+from pandora.schemas._gemmi_atoms import atoms_from_gemmi, gemmi_from_atoms
 from pandora.schemas.annotation import (
     LayerDescription,
     LayerRow,
@@ -100,7 +102,11 @@ def _reference_pairs(structure, cutoff, keep=lambda atom: True):
 
     chains = sorted(polymer_asym_ids(structure))
     by_chain = {
-        chain: [a for a in structure.atoms if a.label_asym_id == chain and keep(a)]
+        chain: [
+            a
+            for a in atoms_from_gemmi(structure.gemmi_structure)
+            if a.label_asym_id == chain and keep(a)
+        ]
         for chain in chains
     }
     result = {}
@@ -683,8 +689,11 @@ def test_resolve_unmatched_reasons(row, reason):
 
 def test_resolve_ambiguous_author_id():
     # strip insertion codes, as preserve_insertion_codes=False does (#125)
-    atoms = [a.model_copy(update={"pdbx_PDB_ins_code": None}) for a in _1A2C.atoms]
-    s = _1A2C.model_copy(update={"atoms": atoms})
+    atoms = [
+        a.model_copy(update={"pdbx_PDB_ins_code": None})
+        for a in atoms_from_gemmi(_1A2C.gemmi_structure)
+    ]
+    s = _1A2C.model_copy(update={"gemmi_structure": gemmi_from_atoms(atoms, "1A2C")})
     _, u = resolve_layer_rows(
         [
             {
@@ -1301,3 +1310,93 @@ def test_label_interface_gaps_skips_non_polymer_and_same_chain_rows():
     (row,) = label_interface_gaps(rows, _missing(A={3}, B=set()))
     assert (row.gaps_1, row.label) == (0, "ok")
     check_layer_columns(row.model_dump().keys(), "interface_labels")
+
+
+# gemmi NeighborSearch contacts ----------------------------------------------
+
+
+def test_contact_at_exact_cutoff_is_kept():
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", x=0.0),
+            _atom(id=2, label_asym_id="B", entity_id="2", x=4.0),
+        ]
+    )
+
+    rows = annotate_chain_interfaces(structure, distance_cutoff=4.0)
+
+    assert [r.distance for r in rows] == [4.0]
+
+
+def test_chain_interfaces_ignore_symmetry_images():
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", x=0.25),
+            _atom(id=2, label_asym_id="B", entity_id="2", x=9.75),
+        ]
+    )
+    # 9.5 A apart as written, but 0.5 A apart through the cell's image.
+    structure.gemmi_structure.cell = gemmi.UnitCell(10, 10, 10, 90, 90, 90)
+
+    assert annotate_chain_interfaces(structure, distance_cutoff=4.0) == []
+
+
+def test_chain_interfaces_count_contacts_across_altlocs():
+    # Two conformers that never coexist still counted as a contact before
+    # the gemmi migration; keep it so.
+    structure = _two_chain_structure(
+        [
+            _atom(id=1, label_asym_id="A", entity_id="1", alt_id="A", x=0.0),
+            _atom(id=2, label_asym_id="B", entity_id="2", alt_id="B", x=3.0),
+        ]
+    )
+
+    rows = annotate_chain_interfaces(structure, distance_cutoff=4.0)
+
+    assert [r.distance for r in rows] == [3.0]
+
+
+def test_contacts_do_not_use_atom_records(monkeypatch):
+    structure = _load("1a2c")
+
+    def _no_atoms(self):
+        raise AssertionError("contacts read Structure.atoms")
+
+    monkeypatch.setattr(Structure, "atoms", property(_no_atoms))
+
+    assert annotate_chain_interfaces(structure)
+    assert annotate_ligand_contacts(structure)
+
+
+def test_contacts_memory_stays_bounded_for_far_apart_chains():
+    # The neighbour grid spans the bounding box: chains 3000 A apart must not
+    # allocate a dense grid of 5 A cells (several GB). Run in a child process
+    # so its peak memory is measured on its own.
+    import subprocess
+    import sys
+
+    code = """
+import resource, sys, gemmi
+from pandora.annotations.entry import _contacts
+model = gemmi.Model(1)
+for name, x in (("A", 0.0), ("B", 3000.0)):
+    chain = gemmi.Chain(name)
+    residue = gemmi.Residue()
+    residue.name = "GLY"
+    residue.seqid = gemmi.SeqId(1, " ")
+    residue.subchain = name
+    atom = gemmi.Atom()
+    atom.name = "CA"
+    atom.element = gemmi.Element("C")
+    atom.pos = gemmi.Position(x, x, x)
+    residue.add_atom(atom)
+    chain.add_residue(residue)
+    model.add_chain(chain)
+assert _contacts(model, 5.0) == []
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(peak // (1024 * 1024) if sys.platform == "darwin" else peak // 1024)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert int(out) < 400, f"peak {out.strip()} MB"

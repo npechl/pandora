@@ -4,10 +4,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from pandora.annotations.entry import atoms_by_asym_id, polymer_asym_ids
+from pandora._gemmi import ins_code, iter_residues
+from pandora.annotations.entry import polymer_asym_ids
 from pandora.datasets.completeness import chain_completeness
 from pandora.schemas.annotation import (
-    _NO_INS_CODE,
     ContactAtomSet,
     ResidueContactRow,
 )
@@ -19,7 +19,7 @@ from pandora.schemas.dataset import (
     ResidueRecord,
 )
 from pandora.schemas.metadata import MetadataRecord
-from pandora.schemas.structure import AtomSiteRecord, Structure
+from pandora.schemas.structure import Structure
 
 
 def extract_chain_records(structure: Structure) -> list[ChainRecord]:
@@ -36,7 +36,10 @@ def extract_chain_records(structure: Structure) -> list[ChainRecord]:
     """
 
     entities_by_id = {entity.id: entity for entity in structure.entities}
-    atoms_by_chain = atoms_by_asym_id(structure)
+    residues_by_chain = defaultdict(list)
+    for _, residue in iter_residues(structure.gemmi_structure):
+        if len(residue):
+            residues_by_chain[residue.subchain].append(residue)
 
     records = []
     for asym in structure.asym_units:
@@ -44,11 +47,11 @@ def extract_chain_records(structure: Structure) -> list[ChainRecord]:
         if entity is None or entity.type != "polymer":
             continue
 
-        chain_atoms = atoms_by_chain.get(asym.id, [])
-        if not chain_atoms:
+        chain_residues = residues_by_chain.get(asym.id, [])
+        if not chain_residues:
             continue
 
-        residue_count = len({(atom.label_seq_id, atom.auth_seq_id) for atom in chain_atoms})
+        residue_count = len({(r.label_seq, r.seqid.num) for r in chain_residues})
         sequence = None
         if entity.poly is not None:
             sequence = (
@@ -63,7 +66,7 @@ def extract_chain_records(structure: Structure) -> list[ChainRecord]:
                 entity_id=asym.entity_id,
                 sequence=sequence,
                 residue_count=residue_count,
-                atom_count=len(chain_atoms),
+                atom_count=sum(len(r) for r in chain_residues),
             )
         )
     return records
@@ -72,9 +75,9 @@ def extract_chain_records(structure: Structure) -> list[ChainRecord]:
 def extract_residue_records(structure: Structure) -> list[ResidueRecord]:
     """Build one ResidueRecord per polymer residue in `structure`.
 
-    Each record carries its full atom list (coordinates, B-factor, etc.)
-    rather than a bare count, so residue-level ML use cases (contact
-    maps, solvent exposure) don't need to go back to the structure.
+    Each record carries its atoms' names and coordinates rather than a
+    bare count, so residue-level ML use cases (contact maps, solvent
+    exposure) don't need to go back to the structure.
 
     Args:
         structure: The canonical structure to extract residue records
@@ -83,24 +86,19 @@ def extract_residue_records(structure: Structure) -> list[ResidueRecord]:
 
     Returns:
         A `ResidueRecord` per distinct polymer residue, sorted by chain
-        then sequence id, each carrying every atom belonging to it.
+        then sequence id, with the name and coordinates of every atom
+        belonging to it.
     """
 
     polymer_ids = polymer_asym_ids(structure)
 
-    residues: dict[tuple[str, int | None, str | None, str], list[AtomSiteRecord]] = defaultdict(
-        list
-    )
-    for atom in structure.atoms:
-        if atom.label_asym_id not in polymer_ids:
+    # (chain, residue) parts of each residue key, in file order
+    residues: dict[tuple[str, int | None, str, str], list] = defaultdict(list)
+    for chain, residue in iter_residues(structure.gemmi_structure):
+        if residue.subchain not in polymer_ids or not len(residue):
             continue
-        key = (
-            atom.label_asym_id,
-            atom.label_seq_id,
-            atom.auth_seq_id,
-            atom.label_comp_id,
-        )
-        residues[key].append(atom)
+        key = (residue.subchain, residue.label_seq, str(residue.seqid.num), residue.name)
+        residues[key].append((chain, residue))
 
     return [
         ResidueRecord(
@@ -108,12 +106,15 @@ def extract_residue_records(structure: Structure) -> list[ResidueRecord]:
             chain_id=chain_id,
             seq_id=seq_id,
             auth_seq_id=auth_seq_id,
-            auth_chain_id=atoms[0].auth_asym_id,
-            ins_code=_ins_code(atoms[0].pdbx_PDB_ins_code),
+            auth_chain_id=parts[0][0].name,
+            ins_code=ins_code(parts[0][1]),
             comp_id=comp_id,
-            atoms=atoms,
+            atom_names=[atom.name for _, residue in parts for atom in residue],
+            coords=[
+                (atom.pos.x, atom.pos.y, atom.pos.z) for _, residue in parts for atom in residue
+            ],
         )
-        for (chain_id, seq_id, auth_seq_id, comp_id), atoms in sorted(
+        for (chain_id, seq_id, auth_seq_id, comp_id), parts in sorted(
             residues.items(), key=lambda item: (item[0][0], item[0][1] or 0)
         )
     ]
@@ -247,9 +248,3 @@ def dataset_chain_records(
             )
         )
     return rows
-
-
-def _ins_code(value: str | None) -> str | None:
-    """An atom's insertion code, None for none."""
-
-    return None if value is None or value in _NO_INS_CODE else value
